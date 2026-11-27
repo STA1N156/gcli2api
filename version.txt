@@ -1,4 +1,4 @@
-full_hash=b90508e0bff4a3aee45180e621e59cced598de2a
-short_hash=b90508e
-message=revert: restore pre-package Python backend
-date=2026-11-20 04:57:45 +0800
+full_hash=b59bcdec8eb585c4d8e7deed5c82f7ca7a1eca45
+short_hash=b59bcde
+message=fix: append brief thinking guidance to anti-truncation prompts
+date=2026-11-27 23:06:31 +0800
