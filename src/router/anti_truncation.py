@@ -22,8 +22,18 @@ async def anti_truncation_gemini_stream(
     """Wrap current user text in a tool result and request the reply through a tool."""
     payload = apply_anti_truncation(api_request)
     passthrough = payload is api_request
+    request = payload["request"]
+    system_instruction = request.get("systemInstruction") or {}
+    system_instruction = {**system_instruction, "parts": [
+        *(system_instruction.get("parts") or []),
+        {"text": "内部思考保持简短、抽象，只用中性的英文概括要点。思考时不要转录、解码、引用或逐字写出敏感、血腥、暴力或露骨的词语。"},
+    ]}
     # Internal retry hint; API clients build upstream bodies without this field.
-    payload = {**payload, "_anti_truncation": True}
+    payload = {
+        **payload,
+        "_anti_truncation": True,
+        "request": {**request, "systemInstruction": system_instruction},
+    }
     if not has_current_input_tool_result(payload["request"]):
         wrap_user_input_in_tool(payload, latest_user_text_parts(payload["request"]))
     # Existing/explicit client tool choices are passed through, never swallowed.
