@@ -7,7 +7,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"strings"
 
 	"gcli2api/agy-http/httpwire"
 	"gcli2api/agy-http/proxyutil"
@@ -88,7 +87,7 @@ func CloneAntigravityTransport(base *http.Transport) *http.Transport {
 			}
 		}
 		secured := utls.UClient(conn, config, utls.HelloCustom)
-		if err = secured.ApplyPreset(antigravityOpenSSLHello()); err == nil {
+		if err = secured.ApplyPreset(antigravityHubHello()); err == nil {
 			err = secured.HandshakeContext(ctx)
 		}
 		if err != nil {
@@ -100,35 +99,32 @@ func CloneAntigravityTransport(base *http.Transport) *http.Transport {
 	return transport
 }
 
-var antigravityHeaders = []string{"Host", "Connection", "User-Agent", "Authorization", "Content-Type", "Accept", "Accept-Encoding", "Content-Length"}
-var antigravityOAuthHeaders = []string{"Host", "Accept", "Accept-Encoding", "Connection", "User-Agent", "Content-Type", "Authorization", "Content-Length"}
+var antigravityHeaders = []string{"Host", "User-Agent", "Content-Length", "Transfer-Encoding", "Authorization", "Content-Type", "Accept-Encoding"}
 
-func antigravityHeaderOrder(_, target string) []string {
-	if strings.HasPrefix(target, "/token") || strings.HasPrefix(target, "/oauth2/v2/userinfo") {
-		return antigravityOAuthHeaders
-	}
+func antigravityHeaderOrder(_, _ string) []string {
 	return antigravityHeaders
 }
 
-// Match httpx 0.28's default OpenSSL 3 ClientHello used by agy2api.
-func antigravityOpenSSLHello() *utls.ClientHelloSpec {
+// Match the official Hub 2.36.0 Windows ClientHello captured on 2026-11-30.
+func antigravityHubHello() *utls.ClientHelloSpec {
+	signatures := []utls.SignatureScheme{2308, 2309, 2310, 2052, 1027, 2055, 2053, 2054, 1025, 1281, 1537, 1283, 1539}
 	return &utls.ClientHelloSpec{
 		TLSVersMin: utls.VersionTLS12, TLSVersMax: utls.VersionTLS13,
-		CipherSuites:       []uint16{4866, 4867, 4865, 49196, 49200, 49195, 49199, 52393, 52392, 49188, 49192, 49187, 49191, 159, 158, 107, 103, 255},
+		CipherSuites:       []uint16{49195, 49199, 49196, 49200, 52393, 52392, 49161, 49171, 49162, 49172, 4865, 4866, 4867},
 		CompressionMethods: []byte{0},
 		Extensions: []utls.TLSExtension{
 			&utls.SNIExtension{},
-			&utls.SupportedPointsExtension{SupportedPoints: []byte{0, 1, 2}},
-			&utls.SupportedCurvesExtension{Curves: []utls.CurveID{29, 23, 30, 25, 24, 256, 257, 258, 259, 260}},
-			&utls.SessionTicketExtension{},
-			&utls.ALPNExtension{AlpnProtocols: []string{"http/1.1"}},
-			&utls.GenericExtension{Id: 22},
+			&utls.SupportedPointsExtension{SupportedPoints: []byte{0}},
+			&utls.RenegotiationInfoExtension{Renegotiation: utls.RenegotiateOnceAsClient},
 			&utls.ExtendedMasterSecretExtension{},
-			&utls.SignatureAlgorithmsExtension{SupportedSignatureAlgorithms: []utls.SignatureScheme{1027, 1283, 1539, 2055, 2056, 2057, 2058, 2059, 2052, 2053, 2054, 1025, 1281, 1537, 771, 769, 770, 1026, 1282, 1538}},
+			&utls.SCTExtension{},
+			&utls.StatusRequestExtension{},
+			&utls.SupportedCurvesExtension{Curves: []utls.CurveID{utls.X25519MLKEM768, 4587, 4589, 29, 23, 24, 25}},
+			&utls.SignatureAlgorithmsExtension{SupportedSignatureAlgorithms: signatures},
+			&utls.SignatureAlgorithmsCertExtension{SupportedSignatureAlgorithms: append(signatures, 513, 515)},
+			&utls.ALPNExtension{AlpnProtocols: []string{"http/1.1"}},
 			&utls.SupportedVersionsExtension{Versions: []uint16{utls.VersionTLS13, utls.VersionTLS12}},
-			&utls.PSKKeyExchangeModesExtension{Modes: []uint8{1}},
-			&utls.KeyShareExtension{KeyShares: []utls.KeyShare{{Group: utls.X25519}}},
-			&utls.UtlsPaddingExtension{GetPaddingLen: utls.BoringPaddingStyle},
+			&utls.KeyShareExtension{KeyShares: []utls.KeyShare{{Group: utls.X25519MLKEM768}, {Group: utls.X25519}}},
 		},
 	}
 }

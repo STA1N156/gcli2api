@@ -1,4 +1,4 @@
-"""Build the pooled HTTPX/OpenSSL transport."""
+"""Build the pooled Antigravity Hub transport."""
 
 import os
 import pathlib

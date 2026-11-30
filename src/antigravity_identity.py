@@ -107,8 +107,7 @@ def _build_labels(model: str, trajectory_id: str, step: int) -> Dict[str, str]:
       "used_non_gemini_model": "false"
     }
 
-    step 传入「当前步索引」（模型轮数 + 1），与顶层 requestId 末段同步，
-    request_id 同步使用该值。
+    step is zero-based for labels; the top-level requestId remains one-based.
     """
     model_lower = model.lower() if model else ""
     used_claude = "claude" in model_lower
@@ -159,6 +158,6 @@ def bind_request_identity(request, model="", account_id=None):
     _, trajectory = derive_session_ids(request, model)
     trajectory = trajectory or str(uuid.uuid4())
     step = 1 + sum(isinstance(content, dict) and content.get("role") == "model" for content in request.get("contents", []))
-    request["labels"] = _build_labels(model, trajectory, step)
+    request["labels"] = _build_labels(model, trajectory, step - 1)
     conversation = hashlib.sha256(str(request["sessionId"]).encode()).hexdigest()[:16]
     return conversation, trajectory, step

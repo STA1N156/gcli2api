@@ -19,6 +19,8 @@ from src.httpx_client import get_async, post_async
 from src.agy_transport import credential_http_options, normalize_proxy_url
 from src.subscription import normalize_subscription_tier
 
+GOOGLE_OAUTH_USER_AGENT = "Go-http-client/1.1"
+
 
 class TokenError(Exception):
     """Token相关错误"""
@@ -93,7 +95,7 @@ class Credentials:
             response = await post_async(
                 token_url,
                 data=data,
-                headers={"Content-Type": "application/x-www-form-urlencoded"},
+                headers={"Content-Type": "application/x-www-form-urlencoded", "User-Agent": GOOGLE_OAUTH_USER_AGENT},
                 **self.http_options,
             )
             response.raise_for_status()
@@ -226,7 +228,8 @@ class Flow:
             oauth_base_url = await get_oauth_proxy_url()
             token_url = f"{oauth_base_url.rstrip('/')}/token"
             response = await post_async(
-                token_url, data=data, headers={"Content-Type": "application/x-www-form-urlencoded"}
+                token_url, data=data,
+                headers={"Content-Type": "application/x-www-form-urlencoded", "User-Agent": GOOGLE_OAUTH_USER_AGENT},
             )
             response.raise_for_status()
 
@@ -266,7 +269,7 @@ async def get_user_info(credentials: Credentials) -> Optional[Dict[str, Any]]:
         googleapis_base_url = await get_googleapis_proxy_url()
         userinfo_url = f"{googleapis_base_url.rstrip('/')}/oauth2/v2/userinfo"
         response = await get_async(
-            userinfo_url, headers={"Authorization": f"Bearer {credentials.access_token}"},
+            userinfo_url, headers={"Authorization": f"Bearer {credentials.access_token}", "User-Agent": GOOGLE_OAUTH_USER_AGENT},
             **credentials.http_options,
         )
         response.raise_for_status()

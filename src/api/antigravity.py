@@ -112,7 +112,6 @@ def build_antigravity_headers(access_token: str) -> Dict[str, str]:
         "User-Agent": get_antigravity_user_agent(),
         "Authorization": f"Bearer {access_token}",
         "Content-Type": "application/json",
-        "Accept": "*/*",
         "Accept-Encoding": "gzip",
     }
 

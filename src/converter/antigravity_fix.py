@@ -15,19 +15,6 @@ from src.converter.utils import normalize_schema_enum
 
 # ==================== Gemini API 配置 ====================
 
-DEFAULT_SAFETY_SETTINGS = [
-    {"category": "HARM_CATEGORY_HARASSMENT", "threshold": "OFF"},
-    {"category": "HARM_CATEGORY_HATE_SPEECH", "threshold": "OFF"},
-    {"category": "HARM_CATEGORY_SEXUALLY_EXPLICIT", "threshold": "OFF"},
-    {"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "OFF"},
-    {"category": "HARM_CATEGORY_CIVIC_INTEGRITY", "threshold": "OFF"},
-    {"category": "HARM_CATEGORY_IMAGE_HATE", "threshold": "OFF"},
-    {"category": "HARM_CATEGORY_IMAGE_DANGEROUS_CONTENT", "threshold": "OFF"},
-    {"category": "HARM_CATEGORY_IMAGE_HARASSMENT", "threshold": "OFF"},
-    {"category": "HARM_CATEGORY_IMAGE_SEXUALLY_EXPLICIT", "threshold": "OFF"},
-    {"category": "HARM_CATEGORY_JAILBREAK", "threshold": "OFF"},
-]
-
 CLAUDE_MAX_OUTPUT_TOKENS = 64000
 GEMINI_MAX_OUTPUT_TOKENS = 65536
 CLAUDE_MIN_THINKING_BUDGET = 1024
@@ -806,15 +793,13 @@ async def normalize_antigravity_request(
 
     # ========== 公共处理 ==========
 
-    # 1. 安全设置覆盖
+    # 1. Tool normalization
     if "tools" in result:
         result["tools"] = _normalize_tools_for_internal_api(result.get("tools"))
         # 对于 Claude 模型：Antigravity 通道需要标准 functionDeclarations/parametersJsonSchema 格式
         # 对于 Gemini 模型：统一转换为 functionDeclarations 并确保只使用 parameters 字段（移除 parametersJsonSchema 以防报错）
         result["tools"] = _ensure_empty_tool_schema_for_claude(_split_tools_single_function(result.get("tools")), model, "antigravity")
         result["tools"] = _split_tools_single_function(result["tools"])
-
-    result["safetySettings"] = DEFAULT_SAFETY_SETTINGS
 
     # 2. 参数范围限制
     _clamp_temperature(generation_config)

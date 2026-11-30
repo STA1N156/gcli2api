@@ -1,4 +1,4 @@
-"""Account-scoped HTTP transport using the HTTPX/OpenSSL wire profile."""
+"""Account-scoped HTTP transport using the Antigravity Hub TLS profile."""
 
 import asyncio
 import hashlib

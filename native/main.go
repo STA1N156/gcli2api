@@ -152,10 +152,6 @@ func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	for _, key := range []string{"X-Client-Name", "X-Client-Version", "X-Machine-Id", "X-Vscode-Sessionid", "X-Session-Id", "Accept-Language", "X-Goog-Api-Client", "RequestId", "RequestType"} {
 		req.Header.Del(key)
 	}
-	req.Header.Set("Connection", "keep-alive")
-	if req.Header.Get("Accept") == "" {
-		req.Header.Set("Accept", "*/*")
-	}
 	req.ContentLength = r.ContentLength
 	resp, err := tr.RoundTrip(req)
 	if err != nil {

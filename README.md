@@ -38,11 +38,13 @@ Ultra Lite 单独识别、显示和筛选；凭证测试使用 `gemini-3.5-flash
 
 ### 版本与账号导入
 
-出站标识固定为 `antigravity/hub/2.28.0 (aidev_client; os_type=windows; arch=amd64; cl=1008300195)`，
+出站标识固定为 `antigravity/hub/2.36.0 (aidev_client; os_type=windows; arch=amd64; cl=1031268331; datacollection_opt_in=false)`，
 不再查询 GitHub CLI 版本。
 
 Google 请求继续通过常驻 Go 传输进程和每账号独立连接池发送，使用 HTTP/1.1，
-TLS 握手及请求头顺序对齐 agy2api 的 HTTPX/OpenSSL 3 请求。
+TLS 握手对齐 2026-11-30 抓取的官方 Hub 2.36.0 Windows 请求；普通及流式请求保留 Content-Length，
+不额外添加 Accept、Connection，请求头按实际抓包顺序排列。
+令牌交换、刷新和用户信息查询使用官方 Go 默认 UA `Go-http-client/1.1`。
 Docker 自动构建该进程；本地运行需安装 Go 1.27.4，执行 `python native/build.py`。
 Go 不在 PATH 时，可设置 `AGY_GO` 为 `go` 可执行文件的路径。首次请求也会按需构建。
 

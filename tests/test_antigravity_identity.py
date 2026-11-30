@@ -23,8 +23,11 @@ class AntigravityIdentityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(request["tools"][0]["functionDeclarations"][0]["parameters"]["type"],"OBJECT")
         self.assertEqual(request["generationConfig"]["thinkingConfig"],{"thinkingLevel":"MEDIUM","includeThoughts":True})
         self.assertEqual(len(request["labels"]),7)
+        self.assertEqual(request["labels"]["last_step_index"], "0")
+        self.assertEqual(request["labels"]["request_id"], request["labels"]["trajectory_id"] + "-0")
+        self.assertTrue(body["requestId"].endswith("/1"))
         self.assertNotIn("toolConfig",request)
-        self.assertEqual(len(request["safetySettings"]),10)
+        self.assertNotIn("safetySettings",request)
         self.assertEqual(list(body),["project","requestId","request","model","userAgent","requestType"])
 
     async def test_claude_forced_tools_and_stable_ids(self):
@@ -42,6 +45,8 @@ class AntigravityIdentityTests(unittest.IsolatedAsyncioTestCase):
         body=await self.normalized({"model":"gemini-3.8-flash-medium","contents":[{"role":"model","parts":[{"text":"unfinished"}]}]})
         self.assertEqual(body["request"]["contents"][-2]["parts"][0]["text"],"unfinished")
         self.assertEqual(body["request"]["contents"][-1]["parts"][0]["text"],"继续")
+        self.assertEqual(body["request"]["labels"]["last_step_index"], "1")
+        self.assertTrue(body["requestId"].endswith("/2"))
         image=await self.normalized({"model":"gemini-3.1-flash-image","contents":[{"role":"user","parts":[{"text":"draw"}]}]})
         self.assertEqual(image["requestType"],"image_gen")
         self.assertEqual(image["request"]["generationConfig"]["candidateCount"],1)
@@ -58,4 +63,4 @@ class AntigravityIdentityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(body["request"]["generationConfig"]["thinkingConfig"]["thinkingLevel"], "LOW")
 
     def test_hub_header(self):
-        self.assertEqual(build_antigravity_headers("token")["User-Agent"],"antigravity/hub/2.28.0 (aidev_client; os_type=windows; arch=amd64; cl=1008300195)")
+        self.assertEqual(build_antigravity_headers("token")["User-Agent"],"antigravity/hub/2.36.0 (aidev_client; os_type=windows; arch=amd64; cl=1031268331; datacollection_opt_in=false)")

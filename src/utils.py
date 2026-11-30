@@ -10,9 +10,9 @@ security = HTTPBearer()
 
 # ====================== OAuth Configuration ======================
 
-ANTIGRAVITY_CLI_VERSION = "2.28.0"
+ANTIGRAVITY_CLI_VERSION = "2.36.0"
 ANTIGRAVITY_CLI_PLATFORM = "os_type=windows; arch=amd64"
-ANTIGRAVITY_USER_AGENT = "antigravity/hub/2.28.0 (aidev_client; os_type=windows; arch=amd64; cl=1008300195)"
+ANTIGRAVITY_USER_AGENT = f"antigravity/hub/{ANTIGRAVITY_CLI_VERSION} (aidev_client; {ANTIGRAVITY_CLI_PLATFORM}; cl=1031268331; datacollection_opt_in=false)"
 
 
 def get_antigravity_user_agent():
