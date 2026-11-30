@@ -1,4 +1,4 @@
-full_hash=b59bcdec8eb585c4d8e7deed5c82f7ca7a1eca45
-short_hash=b59bcde
-message=fix: append brief thinking guidance to anti-truncation prompts
-date=2026-11-27 23:06:31 +0800
+full_hash=8486b2d7c3fde1ece80594bfa584cf48031354a3
+short_hash=8486b2d
+message=fix(antigravity): align Hub transport identity and request counters
+date=2026-11-30 14:42:12 +0800
