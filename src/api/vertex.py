@@ -30,6 +30,7 @@ from src.converter.anti_truncation import (
     apply_anti_truncation,
     latest_user_text_parts,
 )
+from src.converter.antigravity_fix import ensure_user_ending
 from src.httpx_client import GENERATION_TIMEOUT_SECONDS, http_client
 from src.model_support import canonical_thinking_config, compatible_thinking_level
 
@@ -158,6 +159,7 @@ def _payload(
 ) -> tuple[dict, bool, bool]:
     payload = {_ALIASES[key]: value for key, value in request.items() if key in _ALIASES}
     payload.update({key: value for key, value in request.items() if key in _REQUEST_FIELDS})
+    ensure_user_ending(payload, model)
     _apply_thinking(payload, request, model, default_level, include_thoughts)
     if not stream_reply:
         return payload, False, False
@@ -335,6 +337,8 @@ class _ReplyParts:
 
 
 def _error(status: int, message: str, headers=None) -> JSONResponse:
+    message = re.sub(r"\b(?:express|tier)\b[ \t]*", "", message, flags=re.IGNORECASE | re.ASCII).strip()
+    message = message or "Vertex request failed"
     return JSONResponse({"error": {"code": status, "message": message}}, status, headers=headers)
 
 

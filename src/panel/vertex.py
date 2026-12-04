@@ -86,9 +86,9 @@ async def set_project(key_id: str, request: ProjectInput):
 @router.delete("/keys/{key_id}")
 async def remove_key(key_id: str):
     if not re.fullmatch(r"[0-9a-f]{64}", key_id):
-        raise HTTPException(404, "Vertex Express API Key 不存在")
+        raise HTTPException(404, "Vertex API Key 不存在")
     storage = await get_storage_adapter()
     if not await storage.delete_config(KEY_PREFIX + key_id):
-        raise HTTPException(500, "无法删除 Vertex Express API Key")
+        raise HTTPException(500, "无法删除 Vertex API Key")
     await reload_config()
     return await list_keys()
