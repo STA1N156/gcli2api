@@ -8,7 +8,12 @@ from fastapi.responses import JSONResponse
 from src.api.empty_output import build_empty_model_output_response, is_empty_model_output_error
 from src.api.empty_retry import empty_output_stream, has_current_input_tool_result, wrap_user_input_in_tool
 from src.api.utils import collect_streaming_response
-from src.converter.anti_truncation import ReplyToolStream, apply_anti_truncation, latest_user_text_parts
+from src.converter.anti_truncation import (
+    SHORT_THINKING_INSTRUCTION,
+    ReplyToolStream,
+    apply_anti_truncation,
+    latest_user_text_parts,
+)
 
 
 def _sse(data):
@@ -24,10 +29,11 @@ async def anti_truncation_gemini_stream(
     passthrough = payload is api_request
     request = payload["request"]
     system_instruction = request.get("systemInstruction") or {}
-    system_instruction = {**system_instruction, "parts": [
-        *(system_instruction.get("parts") or []),
-        {"text": "内部思考保持简短、抽象，只用中性的英文概括要点。思考时不要转录、解码、引用或逐字写出敏感、血腥、暴力或露骨的词语。"},
-    ]}
+    parts = system_instruction.get("parts") or []
+    if not any(part.get("text") == SHORT_THINKING_INSTRUCTION for part in parts):
+        system_instruction = {
+            **system_instruction, "parts": [*parts, {"text": SHORT_THINKING_INSTRUCTION}],
+        }
     # Internal retry hint; API clients build upstream bodies without this field.
     payload = {
         **payload,

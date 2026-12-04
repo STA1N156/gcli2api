@@ -51,17 +51,7 @@ export default function UploadPage() {
 
   return (
     <div className="space-y-6">
-      <div className="bg-gradient-to-br from-emerald-900/30 to-emerald-800/10 border border-emerald-700/30 rounded-xl p-5">
-        <h3 className="text-lg font-semibold text-emerald-400 mb-2">
-          批量导入凭证
-        </h3>
-        <p className="text-sm text-gray-400">
-          支持批量导入 Antigravity 凭证（.json 或包含 JSON 文件的 .zip）。
-        </p>
-        <p className="mt-3 text-xs text-gray-500">
-          按邮箱自动去重：新邮箱新增，已有邮箱更新凭证，保留启停和冷却状态。
-        </p>
-      </div>
+      <p className="page-note">按邮箱去重导入。已有邮箱会更新凭证并保留启停和冷却状态。</p>
 
       {/* 上传区域 */}
       <div
@@ -70,7 +60,14 @@ export default function UploadPage() {
             ? "border-purple-500 bg-purple-500/10"
             : "border-dark-600 hover:border-dark-500"
         }`}
-        onClick={() => inputRef.current?.click()}
+        role="button" tabIndex={0} aria-label="选择凭证文件"
+        onKeyDown={event => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            inputRef.current?.click();
+          }
+        }}
+        onClick={event => { if (event.target !== inputRef.current) inputRef.current?.click(); }}
         onDragOver={(e) => {
           e.preventDefault();
           setDragOver(true);

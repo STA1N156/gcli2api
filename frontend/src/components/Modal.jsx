@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 import { useEffect, useRef, useId } from "react";
 import { AlertCircle, CheckCircle, Info, X } from "lucide-react";
 
@@ -14,13 +15,15 @@ export default function Modal({
 }) {
   const dialog = useRef(null);
   const titleId = useId();
+  const closeRef = useRef(onClose);
+  useEffect(() => { closeRef.current = onClose; }, [onClose]);
   useEffect(() => {
     const previous = document.activeElement;
     const overflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     dialog.current?.focus();
     const onKey = (e) => {
-      if (e.key === "Escape") onClose?.();
+      if (e.key === "Escape") closeRef.current?.();
       if (e.key === "Tab") {
         const nodes = dialog.current?.querySelectorAll(
           'button:not(:disabled), input, select, textarea, a[href], [tabindex="0"]',
@@ -50,7 +53,7 @@ export default function Modal({
       document.body.style.overflow = overflow;
       previous?.focus();
     };
-  }, [onClose]);
+  }, []);
 
   const styles =
     {
@@ -71,7 +74,7 @@ export default function Modal({
       },
     }[type] || {};
 
-  return (
+  return createPortal(
     <div
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60"
       onClick={onClose}
@@ -116,6 +119,6 @@ export default function Modal({
           )}
         </div>
       </div>
-    </div>
+    </div>, document.body
   );
 }

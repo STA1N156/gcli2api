@@ -18,6 +18,7 @@ from src.converter.thoughtSignature_fix import (
 )
 from src.converter.image_input import image_url_to_inline_data
 from src.converter.utils import merge_system_messages, normalize_schema_enum
+from src.model_support import compatible_thinking_level
 
 from log import log
 
@@ -1391,13 +1392,13 @@ async def convert_openai_to_gemini_request(openai_request: Dict[str, Any]) -> Di
     model = openai_request.get("model", "")
 
     effort = openai_request.get("reasoning_effort")
-    if isinstance(effort, str):
-        effort = {"none": "low", "minimal": "low", "max": "high", "xhigh": "high"}.get(effort.lower(), effort)
     if (
-        isinstance(effort, str) and effort.lower() in {"low", "medium", "high"}
+        isinstance(effort, str) and effort.strip().lower() in {
+            "none", "minimal", "low", "medium", "high", "max", "xhigh",
+        }
         and (model.lower().startswith(("gemini-3", "gemini-4")) or "claude" in model.lower())
     ):
-        generation_config["thinkingConfig"] = {"thinkingLevel": effort.upper()}
+        generation_config["thinkingConfig"] = {"thinkingLevel": compatible_thinking_level(effort, model)}
 
     if "image" in model.lower():
         modalities = openai_request.get("modalities")

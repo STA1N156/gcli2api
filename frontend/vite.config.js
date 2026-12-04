@@ -18,6 +18,10 @@ export default defineConfig({
         target: "http://localhost:7861",
         changeOrigin: true,
       },
+      "/vertex": {
+        target: "http://localhost:7861",
+        changeOrigin: true,
+      },
       "/config": {
         target: "http://localhost:7861",
         changeOrigin: true,

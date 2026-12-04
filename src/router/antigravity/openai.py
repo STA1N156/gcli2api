@@ -20,6 +20,7 @@ from fastapi.responses import JSONResponse
 
 # 本地模块 - 配置和日志
 from log import log
+from src.api import antigravity, vertex
 from src.converter.image_input import ImageInputError
 
 # 本地模块 - 工具和认证
@@ -70,13 +71,17 @@ async def chat_completions(
     log.debug(f"[ANTIGRAVITY-OPENAI] Request for model: {model_name}")
 
     # 健康检查
-    if is_health_check_request(normalized_dict, format="openai"):
+    if not vertex.is_vertex_model(model_name) and is_health_check_request(normalized_dict, format="openai"):
         response = create_health_check_response(format="openai")
         return JSONResponse(content=response)
 
     # 处理模型名称和功能检测
-    use_anti_truncation = is_anti_truncation_model(model_name)
-    real_model = get_base_model_from_feature_model(model_name)
+    use_vertex = vertex.is_vertex_model(model_name)
+    backend = vertex if use_vertex else antigravity
+    use_anti_truncation = not use_vertex and is_anti_truncation_model(model_name)
+    real_model = vertex.base_model(model_name) if use_vertex else get_base_model_from_feature_model(model_name)
+
+    response_model = model_name if use_vertex else real_model
 
     # 获取流式标志
     is_streaming = bool(normalized_dict.get("stream", False))
@@ -101,14 +106,16 @@ async def chat_completions(
     # 规范化 Gemini 请求 (使用 antigravity 模式)
     from src.converter.antigravity_fix import normalize_antigravity_request
     try:
-        gemini_dict = await normalize_antigravity_request(gemini_dict)
+        if not use_vertex:
+            gemini_dict = await normalize_antigravity_request(gemini_dict)
     except ImageInputError as exc:
         raise HTTPException(status_code=400, detail=f"Invalid image input: {exc}") from exc
 
     # 准备API请求格式 - 提取model并将其他字段放入request中
     cache_session_key = extract_cache_session_key(normalized_dict, request.headers, gemini_request=gemini_dict)
+    upstream_model = gemini_dict.pop("model")
     api_request = {
-        "model": gemini_dict.pop("model"),
+        "model": response_model if use_vertex else upstream_model,
         "request": gemini_dict,
         "cache_session_key": cache_session_key
     }
@@ -116,14 +123,12 @@ async def chat_completions(
     # ========== 非流式请求 ==========
     if not is_streaming:
         if use_anti_truncation:
-            from src.api.antigravity import stream_request
             from src.router.anti_truncation import collect_anti_truncation_response
 
-            response = await collect_anti_truncation_response(api_request, stream_request)
+            response = await collect_anti_truncation_response(api_request, backend.stream_request)
         else:
             # 调用 API 层的非流式请求
-            from src.api.antigravity import non_stream_request
-            response = await non_stream_request(body=api_request)
+            response = await backend.non_stream_request(body=api_request)
 
         # 检查响应状态码
         status_code = getattr(response, "status_code", 200)
@@ -146,7 +151,7 @@ async def chat_completions(
         from src.converter.openai2gemini import convert_gemini_to_openai_response
         openai_response = convert_gemini_to_openai_response(
             gemini_response,
-            real_model,
+            response_model,
             status_code
         )
 
@@ -156,7 +161,6 @@ async def chat_completions(
 
     # 流式和非流式抗截断共用工具正文转换。
     async def stream_generator():
-        from src.api.antigravity import stream_request
         from fastapi import Response
         import uuid
 
@@ -164,9 +168,9 @@ async def chat_completions(
         if use_anti_truncation:
             from src.router.anti_truncation import anti_truncation_gemini_stream
 
-            stream_gen = anti_truncation_gemini_stream(api_request, stream_request)
+            stream_gen = anti_truncation_gemini_stream(api_request, backend.stream_request)
         else:
-            stream_gen = stream_request(body=api_request, native=False)
+            stream_gen = backend.stream_request(body=api_request, native=False)
         try:
             first_chunk = await read_first_async_item(stream_gen)
         except StopAsyncIteration:
@@ -191,7 +195,7 @@ async def chat_completions(
                     from src.converter.openai2gemini import convert_gemini_to_openai_response
                     openai_error = convert_gemini_to_openai_response(
                         gemini_error,
-                        real_model,
+                        response_model,
                         chunk.status_code
                     )
                     yield f"data: {json.dumps(openai_error)}\n\n".encode('utf-8')
@@ -219,7 +223,7 @@ async def chat_completions(
                         from src.converter.openai2gemini import convert_gemini_to_openai_stream
                         openai_chunk_str = convert_gemini_to_openai_stream(
                             chunk_str,
-                            real_model,
+                            response_model,
                             response_id,
                             model_state=model_state,
                         )

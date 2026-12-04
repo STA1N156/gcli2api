@@ -20,7 +20,8 @@ export default function About({ version, onCheckUpdate, checkingUpdate }) {
         <h2 className="section-title">API 接入</h2>
         <div className="divide-y divide-dark-700 mt-4">
           {[
-            ["OpenAI", "v1/chat/completions"],
+            ["OpenAI Base URL", "v1"],
+            ["聊天补全", "v1/chat/completions"],
             ["Gemini", "v1beta/models"],
             ["Anthropic", "v1/messages"],
           ].map(([label, path]) => (

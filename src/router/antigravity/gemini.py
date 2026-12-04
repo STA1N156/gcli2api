@@ -20,6 +20,7 @@ from fastapi.responses import JSONResponse
 
 # 本地模块 - 配置和日志
 from log import log
+from src.api import antigravity, vertex
 from src.converter.image_input import ImageInputError
 
 # 本地模块 - 工具和认证
@@ -79,13 +80,15 @@ async def generate_content(
         raise HTTPException(status_code=400, detail=f"Invalid JSON: {exc}") from exc
 
     # 健康检查
-    if is_health_check_request(normalized_dict, format="gemini"):
+    if not vertex.is_vertex_model(model) and is_health_check_request(normalized_dict, format="gemini"):
         response = create_health_check_response(format="gemini")
         return JSONResponse(content=response)
 
     # 处理模型名称和功能检测
-    use_anti_truncation = is_anti_truncation_model(model)
-    real_model = get_base_model_from_feature_model(model)
+    use_vertex = vertex.is_vertex_model(model)
+    backend = vertex if use_vertex else antigravity
+    use_anti_truncation = not use_vertex and is_anti_truncation_model(model)
+    real_model = vertex.base_model(model) if use_vertex else get_base_model_from_feature_model(model)
 
     # 对于抗截断模型的非流式请求，后端会使用工具正文抗截断并收集为非流式响应
     if use_anti_truncation:
@@ -97,27 +100,27 @@ async def generate_content(
     # 规范化 Gemini 请求 (使用 antigravity 模式)
     from src.converter.antigravity_fix import normalize_antigravity_request
     try:
-        normalized_dict = await normalize_antigravity_request(normalized_dict)
+        if not use_vertex:
+            normalized_dict = await normalize_antigravity_request(normalized_dict)
     except ImageInputError as exc:
         raise HTTPException(status_code=400, detail=f"Invalid image input: {exc}") from exc
 
     # 准备API请求格式 - 提取model并将其他字段放入request中
     cache_session_key = extract_cache_session_key(normalized_dict, request.headers, gemini_request=normalized_dict)
+    upstream_model = normalized_dict.pop("model")
     api_request = {
-        "model": normalized_dict.pop("model"),
+        "model": model if use_vertex else upstream_model,
         "request": normalized_dict,
         "cache_session_key": cache_session_key
     }
 
     if use_anti_truncation:
-        from src.api.antigravity import stream_request
         from src.router.anti_truncation import collect_anti_truncation_response
 
-        response = await collect_anti_truncation_response(api_request, stream_request)
+        response = await collect_anti_truncation_response(api_request, backend.stream_request)
     else:
         # 调用 API 层的非流式请求
-        from src.api.antigravity import non_stream_request
-        response = await non_stream_request(body=api_request)
+        response = await backend.non_stream_request(body=api_request)
 
     # 解包装响应：Antigravity API 可能返回的格式有额外的 response 包装层
     # 需要提取并返回标准 Gemini 格式
@@ -161,8 +164,10 @@ async def stream_generate_content(
         raise HTTPException(status_code=400, detail=f"Invalid JSON: {exc}") from exc
 
     # 处理模型名称和功能检测
-    use_anti_truncation = is_anti_truncation_model(model)
-    real_model = get_base_model_from_feature_model(model)
+    use_vertex = vertex.is_vertex_model(model)
+    backend = vertex if use_vertex else antigravity
+    use_anti_truncation = not use_vertex and is_anti_truncation_model(model)
+    real_model = vertex.base_model(model) if use_vertex else get_base_model_from_feature_model(model)
 
     # 更新模型名为真实模型名
     normalized_dict["model"] = real_model
@@ -170,15 +175,17 @@ async def stream_generate_content(
     # 流式和非流式抗截断共用工具正文转换。
     async def stream_generator():
         from src.converter.antigravity_fix import normalize_antigravity_request
-        from src.api.antigravity import stream_request
         from fastapi import Response
 
-        normalized_req = await normalize_antigravity_request(normalized_dict.copy())
+        normalized_req = normalized_dict.copy()
+        if not use_vertex:
+            normalized_req = await normalize_antigravity_request(normalized_req)
 
         # 准备API请求格式 - 提取model并将其他字段放入request中
         cache_session_key = extract_cache_session_key(normalized_dict, request.headers, gemini_request=normalized_req)
+        upstream_model = normalized_req.pop("model")
         api_request = {
-            "model": normalized_req.pop("model"),
+            "model": model if use_vertex else upstream_model,
             "request": normalized_req,
             "cache_session_key": cache_session_key
         }
@@ -187,9 +194,9 @@ async def stream_generate_content(
         if use_anti_truncation:
             from src.router.anti_truncation import anti_truncation_gemini_stream
 
-            stream_gen = anti_truncation_gemini_stream(api_request, stream_request)
+            stream_gen = anti_truncation_gemini_stream(api_request, backend.stream_request)
         else:
-            stream_gen = stream_request(body=api_request, native=False)
+            stream_gen = backend.stream_request(body=api_request, native=use_vertex)
         try:
             first_chunk = await read_first_async_item(stream_gen)
         except StopAsyncIteration:

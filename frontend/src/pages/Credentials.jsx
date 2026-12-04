@@ -21,7 +21,7 @@ import {
 } from "lucide-react";
 import api, { downloadBlob, errorText } from "../api";
 import Modal from "../components/Modal";
-import Select from "../components/Select";
+import Choices from "../components/Choices";
 import QuotaSummary, { QuotaWindows } from "../components/QuotaSummary";
 
 const dateText = (value) =>
@@ -59,7 +59,6 @@ export default function Credentials() {
   const [dialog, setDialog] = useState(null);
   const [proxyValue, setProxyValue] = useState("");
   const [menu, setMenu] = useState(null);
-  const [menuAbove, setMenuAbove] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [now, setNow] = useState(Date.now() / 1000);
   useEffect(() => {
@@ -93,21 +92,7 @@ export default function Credentials() {
       });
     return () => controller.abort();
   }, [page, size, status, tier, cooldown, errorCode, revision]);
-  useEffect(() => {
-    if (!menu) return;
-    const close = (e) => {
-      if (!e.target.closest("[data-row-menu]")) setMenu(null);
-    };
-    const escape = (e) => {
-      if (e.key === "Escape") setMenu(null);
-    };
-    document.addEventListener("click", close);
-    document.addEventListener("keydown", escape);
-    return () => {
-      document.removeEventListener("click", close);
-      document.removeEventListener("keydown", escape);
-    };
-  }, [menu]);
+
   const refresh = () => setRevision((v) => v + 1);
   const act = async (action, filenames) => {
     setBusy(true);
@@ -385,8 +370,8 @@ export default function Credentials() {
           筛选{filterCount > 0 && <span>{filterCount}</span>}
         </button>
         <div className={`filter-options ${filtersOpen ? "is-open" : ""}`}>
-          <Select
-            className="filter-select"
+          <Choices
+            label="状态"
             value={status}
             onChange={(value) => {
               setStatus(value);
@@ -400,8 +385,8 @@ export default function Credentials() {
               { value: "gemini_abnormal", label: "Gemini 异常" },
             ]}
           />
-          <Select
-            className="filter-select"
+          <Choices
+            label="订阅"
             value={tier}
             onChange={(value) => {
               setTier(value);
@@ -415,8 +400,8 @@ export default function Credentials() {
               { value: "free", label: "Free" },
             ]}
           />
-          <Select
-            className="filter-select"
+          <Choices
+            label="冷却"
             value={cooldown}
             onChange={(value) => {
               setCooldown(value);
@@ -428,8 +413,8 @@ export default function Credentials() {
               { value: "no_cooldown", label: "未冷却" },
             ]}
           />
-          <Select
-            className="filter-select"
+          <Choices
+            label="错误码"
             value={errorCode}
             onChange={(value) => {
               setErrorCode(value);
@@ -602,30 +587,19 @@ export default function Credentials() {
                       >
                         <Wallet size={15} />
                       </button>
-                      <div className="relative" data-row-menu>
+                      <div className="relative">
                         <button
                           className="icon-button"
                           aria-label={`更多操作 ${item.user_email || item.filename}`}
                           aria-expanded={menu === item.filename}
-                          onClick={(event) => {
-                            setMenuAbove(
-                              window.innerHeight -
-                                event.currentTarget.getBoundingClientRect()
-                                  .bottom <
-                                340,
-                            );
-                            setMenu(
-                              menu === item.filename ? null : item.filename,
-                            );
-                          }}
+                          onClick={() => setMenu(item.filename)}
                           disabled={busy || loading}
                         >
                           <MoreHorizontal size={18} />
                         </button>
                         {menu === item.filename && (
-                          <div
-                            className={`menu-popover ${menuAbove ? "bottom-full mb-1" : "top-full mt-1"}`}
-                          >
+                          <Modal title={item.user_email || item.filename} onClose={() => setMenu(null)}>
+                            <div className="credential-actions">
                             {["detail", "errors", "verify-project", "models", "refresh-models"].map(
                               (type) => (
                                 <button
@@ -680,7 +654,8 @@ export default function Credentials() {
                             >
                               删除凭证
                             </button>
-                          </div>
+                            </div>
+                          </Modal>
                         )}
                       </div>
                     </div>
@@ -697,27 +672,19 @@ export default function Credentials() {
             ) : (
               <KeyRound size={28} strokeWidth={1.4} />
             )}
-            <span>{loading ? "正在加载凭证" : "没有符合条件的凭证"}</span>
+            <span>{loading ? "正在加载凭证" : filterCount || search ? "没有匹配的凭证" : "还没有凭证，可以授权登录或批量导入"}</span>
+            {!loading && (filterCount > 0 || search) && (
+              <button className="btn btn-secondary" onClick={() => {
+                setSearch(""); setStatus("all"); setTier("all"); setCooldown("all"); setErrorCode("all"); setPage(1);
+              }}>清除筛选</button>
+            )}
           </div>
         )}
         <div className="pagination">
           <div className="flex items-center gap-2">
-            <span className="hidden sm:inline">每页</span>
-            <select
-              className="bg-transparent border border-dark-600 rounded px-1 py-1"
-              aria-label="每页条数"
-              value={size}
-              onChange={(e) => {
-                setSize(Number(e.target.value));
-                setPage(1);
-              }}
-            >
-              {[20, 50, 100, 200, 500, 1000].map((n) => (
-                <option key={n} value={n}>
-                  {n}
-                </option>
-              ))}
-            </select>
+            <Choices label="每页条数" value={size}
+              options={[20, 50, 100, 200, 500, 1000].map(value => ({ value, label: value }))}
+              onChange={value => { setSize(value); setPage(1); }} />
             <span>共 {data.total.toLocaleString()} 条</span>
           </div>
           <div className="flex items-center gap-3">

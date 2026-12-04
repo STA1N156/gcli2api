@@ -157,7 +157,7 @@ async def stop_request_capture() -> dict[str, Any]:
 async def should_buffer_request_body(request: Request) -> bool:
     if request.method not in {"POST", "PUT", "PATCH"}:
         return False
-    if request.url.path.startswith(("/config", "/auth", "/creds", "/logs", "/version", "/front", "/docs")):
+    if request.url.path.startswith(("/config", "/auth", "/creds", "/vertex/keys", "/logs", "/version", "/front", "/docs")):
         return False
     if "json" not in request.headers.get("content-type", "").lower():
         return False

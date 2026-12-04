@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Download, Play, Square, Terminal, X } from "lucide-react";
+import Choices from "../components/Choices";
 import api, { downloadBlob, errorText } from "../api";
 import { getBasePath } from "../basePath";
 
@@ -7,6 +8,7 @@ export default function RuntimeLogs() {
   const [lines, setLines] = useState([]);
   const [connected, setConnected] = useState(false);
   const [message, setMessage] = useState("");
+  const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("all");
   const [capture, setCapture] = useState({});
   const socket = useRef(null);
@@ -66,8 +68,10 @@ export default function RuntimeLogs() {
       setMessage(errorText(err));
     }
   };
-  const shown =
-    filter === "all" ? lines : lines.filter((line) => line.includes(filter));
+  const keyword = query.trim().toLowerCase();
+  const shown = lines.filter(line =>
+    (filter === "all" || line.includes(filter)) && line.toLowerCase().includes(keyword)
+  );
   return (
     <div className="space-y-5">
       <div className="toolbar">
@@ -94,18 +98,11 @@ export default function RuntimeLogs() {
           <X size={14} />
           清空视图
         </button>
-        <select
-          aria-label="日志级别"
-          className="input !w-auto ml-auto"
-          value={filter}
-          onChange={(e) => setFilter(e.target.value)}
-        >
-          {["all", "INFO", "WARNING", "ERROR"].map((level) => (
-            <option value={level} key={level}>
-              {level === "all" ? "全部级别" : level}
-            </option>
-          ))}
-        </select>
+        <input className="input log-search" type="search" aria-label="搜索日志" placeholder="搜索日志内容" value={query} onChange={event => setQuery(event.target.value)} />
+        <Choices label="日志级别" value={filter} onChange={setFilter} options={[
+          { value: "all", label: "全部" }, { value: "INFO", label: "信息" },
+          { value: "WARNING", label: "警告" }, { value: "ERROR", label: "错误" },
+        ]} />
       </div>
       {message && (
         <div role="alert" className="notice notice-error">
@@ -117,11 +114,11 @@ export default function RuntimeLogs() {
           <Terminal size={14} />
           <span>运行日志</span>
           <span className="ml-auto">
-            {connected ? "已连接" : "未连接"} · 最多显示 500 行
+            {connected ? "已连接" : "未连接"} · {shown.length} / {lines.length} 行
           </span>
         </div>
         <pre className="p-5 h-[440px] overflow-auto text-[11px] leading-7 text-gray-400 whitespace-pre-wrap break-all">
-          {shown.length ? shown.join("\n") : "连接日志流后显示内容。"}
+          {shown.length ? shown.join("\n") : lines.length ? "没有匹配的日志。" : connected ? "等待新日志…" : "点击连接日志流查看记录。"}
         </pre>
       </div>
       <section className="card">

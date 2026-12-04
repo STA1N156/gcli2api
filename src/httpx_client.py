@@ -14,6 +14,9 @@ from log import log
 from src.agy_transport import NativeTransport, bridge
 
 
+GENERATION_TIMEOUT_SECONDS = 900.0
+
+
 _CLIENT_KWARGS = {
     "account_id",
     "auth",
@@ -63,10 +66,12 @@ class HttpxClientManager:
     def _client_cache_key(self, client_kwargs: Dict[str, Any]) -> str:
         return repr(sorted((key, repr(value)) for key, value in client_kwargs.items()))
 
-    async def _get_or_create_client(self, timeout: float = 30.0, **kwargs) -> httpx.AsyncClient:
+    async def _get_or_create_client(
+        self, timeout: float = 30.0, *, use_native_transport: bool = True, **kwargs
+    ) -> httpx.AsyncClient:
         client_kwargs = await self.get_client_kwargs(timeout=timeout, **kwargs)
         account_id = client_kwargs.pop("account_id", "")
-        cache_key = account_id + self._client_cache_key(client_kwargs)
+        cache_key = f"{use_native_transport}:{account_id}:{self._client_cache_key(client_kwargs)}"
 
         client = self._clients.get(cache_key)
         if client and not client.is_closed:
@@ -76,7 +81,7 @@ class HttpxClientManager:
             if client and not client.is_closed:
                 return client
 
-            if "transport" not in client_kwargs:
+            if use_native_transport and "transport" not in client_kwargs:
                 client_kwargs["transport"] = NativeTransport(
                     account_id, client_kwargs.pop("proxy", None),
                 )
@@ -97,7 +102,7 @@ class HttpxClientManager:
 
     @asynccontextmanager
     async def get_streaming_client(
-        self, timeout: float = 900.0, **kwargs
+        self, timeout: float = GENERATION_TIMEOUT_SECONDS, **kwargs
     ) -> AsyncGenerator[httpx.AsyncClient, None]:
         yield await self._get_or_create_client(timeout=timeout, **kwargs)
 
@@ -140,7 +145,7 @@ async def post_async(
     data: Any = None,
     json: Any = None,
     headers: Optional[Dict[str, str]] = None,
-    timeout: float = 900.0,
+    timeout: float = GENERATION_TIMEOUT_SECONDS,
     **kwargs,
 ) -> httpx.Response:
     client_kwargs, request_kwargs = _split_httpx_kwargs(kwargs)

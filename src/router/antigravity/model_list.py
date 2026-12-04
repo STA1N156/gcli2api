@@ -23,6 +23,7 @@ from src.utils import (
 
 # 本地模块 - API
 from src.api.antigravity import fetch_available_models
+from src.api import vertex
 
 # 本地模块 - 基础路由工具
 from src.router.base_router import create_gemini_model_list, create_openai_model_list
@@ -46,12 +47,8 @@ async def get_antigravity_models_with_features():
     # 从 API 获取基础模型列表
     base_models_data = await fetch_available_models()
     
-    if not base_models_data:
-        log.warning("[ANTIGRAVITY MODEL LIST] 无法获取模型列表，返回空列表")
-        return []
-    
     # 提取模型 ID
-    base_model_ids = [model['id'] for model in base_models_data if 'id' in model]
+    base_model_ids = [model['id'] for model in base_models_data or [] if 'id' in model]
     
     # 添加功能前缀
     models = []
@@ -63,7 +60,7 @@ async def get_antigravity_models_with_features():
         models.append(f"抗截断/{base_model}")
     
     log.info(f"[ANTIGRAVITY MODEL LIST] 生成了 {len(models)} 个模型（包含功能前缀）")
-    return models
+    return models + await vertex.model_ids()
 
 
 # ==================== API 路由 ====================
@@ -80,7 +77,9 @@ async def list_gemini_models(token: str = Depends(authenticate_flexible)):
     log.info("[ANTIGRAVITY MODEL LIST] 返回 Gemini 格式")
     return JSONResponse(content=create_gemini_model_list(
         models,
-        base_name_extractor=get_base_model_from_feature_model
+        base_name_extractor=lambda model: (
+            vertex.base_model(model) if vertex.is_vertex_model(model) else get_base_model_from_feature_model(model)
+        ),
     ))
 
 

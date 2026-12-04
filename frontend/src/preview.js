@@ -22,6 +22,8 @@ let settings = {
   antigravity_api_url: "https://daily-cloudcode-pa.googleapis.com",
   credential_retry_limit_enabled: true,
   max_retry_credentials: 15,
+  vertex_max_retry_credentials: 5,
+  vertex_retries_per_key: 0,
   credential_retry_interval: 0.1,
   session_affinity_enabled: true,
   session_affinity_ttl_seconds: 3600,

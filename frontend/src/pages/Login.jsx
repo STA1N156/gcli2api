@@ -32,8 +32,7 @@ export default function Login({ onSuccess }) {
           <div className="inline-flex items-center justify-center w-16 h-16 rounded-2xl bg-purple-600/20 mb-4">
             <Rocket className="w-10 h-10 text-purple-400" />
           </div>
-          <h1 className="text-3xl font-bold text-white">Antigravity</h1>
-          <p className="text-gray-500 text-sm mt-2">登录 AN 控制台</p>
+          <h1 className="text-3xl font-bold text-white">GCLI2API</h1>
         </div>
 
         {/* 登录卡片 */}
@@ -43,7 +42,7 @@ export default function Login({ onSuccess }) {
           </h2>
 
           {error && (
-            <div className="bg-red-500/10 border border-red-500/30 text-red-400 px-4 py-3 rounded-lg mb-4">
+            <div role="alert" className="notice notice-error mb-4">
               {error}
             </div>
           )}

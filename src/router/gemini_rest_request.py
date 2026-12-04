@@ -11,6 +11,8 @@ _WRAPPED_REQUEST_FIELDS = (
     "system_instruction",
     "generationConfig",
     "generation_config",
+    "thinkingConfig",
+    "thinking_config",
     "safetySettings",
     "safety_settings",
     "tools",

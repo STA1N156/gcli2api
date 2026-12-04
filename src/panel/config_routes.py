@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse, Response
 
 import config
+from src.api.vertex import KEY_PREFIX as VERTEX_KEY_PREFIX
 from log import log
 from src.keeplive import keepalive_service
 from src.models import ConfigSaveRequest
@@ -105,7 +106,8 @@ async def get_config(token: str = Depends(verify_panel_token)):
         # 合并存储系统配置（不覆盖环境变量）
         for key, value in storage_config.items():
             if (
-                _is_removed_empty_output_retry_key(key)
+                key.startswith(VERTEX_KEY_PREFIX)
+                or _is_removed_empty_output_retry_key(key)
                 or _is_removed_credential_policy_key(key)
             ):
                 continue
@@ -114,6 +116,8 @@ async def get_config(token: str = Depends(verify_panel_token)):
 
         current_config["empty_output_error_enabled"] = await config.get_empty_output_error_enabled()
         current_config["request_capture_status"] = await get_request_capture_status()
+        current_config["vertex_max_retry_credentials"] = await config.get_vertex_max_retry_credentials()
+        current_config["vertex_retries_per_key"] = await config.get_vertex_retries_per_key()
 
         return JSONResponse(content={"config": current_config, "env_locked": list(env_locked_keys)})
 
@@ -146,6 +150,16 @@ async def save_config(request: ConfigSaveRequest, token: str = Depends(verify_pa
                 or new_config["max_retry_credentials"] < 1
             ):
                 raise HTTPException(status_code=400, detail="最多尝试凭证数必须是大于0的整数")
+
+        if "vertex_max_retry_credentials" in new_config:
+            attempts = new_config["vertex_max_retry_credentials"]
+            if type(attempts) is not int or attempts < 1:
+                raise HTTPException(status_code=400, detail="Vertex 最多尝试 Key 数必须是大于 0 的整数")
+
+        if "vertex_retries_per_key" in new_config:
+            retries = new_config["vertex_retries_per_key"]
+            if type(retries) is not int or retries < 0:
+                raise HTTPException(status_code=400, detail="Vertex 单 Key 重试上限必须是非负整数")
 
         if "credential_retry_limit_enabled" in new_config:
             if not isinstance(new_config["credential_retry_limit_enabled"], bool):
@@ -234,7 +248,7 @@ async def save_config(request: ConfigSaveRequest, token: str = Depends(verify_pa
         for key in _REMOVED_CREDENTIAL_POLICY_KEYS:
             await storage_adapter.delete_config(key)
         for key, value in new_config.items():
-            if key not in env_locked_keys:
+            if key not in env_locked_keys and not key.startswith(VERTEX_KEY_PREFIX):
                 await storage_adapter.set_config(key, value)
                 if key in ("password", "api_password", "panel_password"):
                     log.debug(f"设置{key}字段为: {value}")

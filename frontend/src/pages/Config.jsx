@@ -22,10 +22,24 @@ const groups = [
         1,
       ],
       [
+        "vertex_max_retry_credentials",
+        "Vertex 最多尝试 Key 数",
+        "number",
+        "含首次请求，默认 5。设为 1 时只尝试一把 Key。",
+        1,
+      ],
+      [
+        "vertex_retries_per_key",
+        "Vertex 单 Key 重试上限",
+        "number",
+        "收到 429 后原 Key 额外尝试的次数。设为 0 时直接换 Key。",
+        0,
+      ],
+      [
         "credential_retry_interval",
         "切换间隔（秒）",
         "number",
-        "切换到下一个凭证前的等待时间。",
+        "Antigravity 和 Vertex 共用。Vertex 原 Key 重试也使用此间隔。",
         0.01,
         10,
         0.01,
@@ -200,6 +214,7 @@ export default function Config() {
               onClick={() => setGroup(index)}
             >
               {item.title}
+              {item.fields.some(([key]) => changed.includes(key)) && <span aria-label="有未保存的更改" className="config-dirty-dot" />}
             </button>
           ))}
         </nav>
@@ -286,7 +301,7 @@ export default function Config() {
           )}
         </div>
       </div>
-      <div className="flex items-center justify-end gap-4 sticky bottom-4 p-3 rounded-xl border border-dark-700 bg-dark-900/95 backdrop-blur">
+      <div className="config-save-bar flex items-center justify-end gap-4 sticky bottom-4 p-3 rounded-xl border border-dark-700 bg-dark-900/95 backdrop-blur">
         <span className="text-xs text-gray-500">
           {changed.length ? `${changed.length} 项未保存` : "没有未保存的更改"}
         </span>

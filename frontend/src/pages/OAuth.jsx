@@ -105,19 +105,7 @@ export default function OAuth() {
 
   return (
     <div className="space-y-6">
-      {/* 说明卡片 */}
-      <div className="bg-gradient-to-br from-orange-900/30 to-orange-800/10 border border-orange-700/30 rounded-xl p-5">
-        <div className="flex items-center gap-2 mb-2">
-          <Rocket className="w-5 h-5 text-orange-400" />
-          <h3 className="text-lg font-semibold text-orange-400">
-            Antigravity 认证模式
-          </h3>
-        </div>
-        <p className="text-sm text-gray-400">
-          通过 Google OAuth 获取 Antigravity 凭证。授权成功后系统会自动获取
-          Project ID 和订阅等级，并保存凭证到数据库。
-        </p>
-      </div>
+      <p className="page-note">使用 Google 账号授权。完成后系统将保存凭证，并读取项目 ID 和订阅等级。</p>
 
       {/* 消息提示弹窗 */}
       {message && (

@@ -12,6 +12,7 @@ from src.converter.chatbox_fix import strip_chatbox_runtime_description
 from src.converter.image_input import normalize_inline_image_part
 from src.converter.thoughtSignature_fix import SKIP_THOUGHT_SIGNATURE_VALIDATOR
 from src.converter.utils import normalize_schema_enum
+from src.model_support import canonical_thinking_config, compatible_thinking_level, xhigh_model_base
 
 # ==================== Gemini API 配置 ====================
 
@@ -608,15 +609,16 @@ def _normalize_antigravity_request(
     """antigravity 模式专属处理，返回处理后的模型名"""
     # 客户端参数优先，模型后缀只提供默认思考等级。
     thinking = is_thinking_model(model)
-    # Gemini 3.8 Flash 和所有 Gemini 4 的 high 保留上游默认等级；max/xhigh 明确使用 HIGH。
+    # An explicit max/xhigh alias still sends a level when high is a default route.
     default_thinking = model.lower() == "gemini-3.8-flash-high" or (
         model.lower().startswith("gemini-4") and model.lower().endswith("-high")
     )
     supports_thinking_level = (
         model.lower().startswith(("gemini-3", "gemini-4")) or "claude" in model.lower()
     )
+    xhigh_base = xhigh_model_base(model)
     if supports_thinking_level and model.lower().endswith(("-max", "-xhigh")):
-        model = model.rsplit("-", 1)[0] + "-high"
+        model = f"{xhigh_base}-xhigh" if xhigh_base else model.rsplit("-", 1)[0] + "-high"
     legacy_claude_thinking = model.lower() in {
         "claude-opus-4-6-thinking", "claude-sonnet-4-6-thinking"
     }
@@ -629,20 +631,25 @@ def _normalize_antigravity_request(
         thinking_config = generation_config.setdefault("thinkingConfig", {})
         if thinking_config.get("thinkingBudget") is None:
             thinking_config["thinkingBudget"] = 8192
-    thinking_level = str(thinking_config.get("thinkingLevel") or "").lower()
-    if thinking_level in {"none", "minimal"}:
-        thinking_config["thinkingLevel"] = "LOW"
-    elif thinking_level in {"max", "xhigh"}:
-        thinking_config["thinkingLevel"] = "HIGH"
+    thinking_level = str(thinking_config.get("thinkingLevel") or "").strip().lower()
+    if thinking_level in {"none", "minimal", "max", "xhigh"}:
+        thinking_config["thinkingLevel"] = compatible_thinking_level(thinking_level, model)
     client_thinking = bool(thinking_config.get("thinkingLevel")) or thinking_config.get("thinkingBudget") is not None
     if (
         supports_thinking_level and not client_thinking
-        and suffix in {"minimal", "low", "medium", "high"}
+        and suffix in {"minimal", "low", "medium", "high", "xhigh"}
     ):
         generation_config.setdefault("thinkingConfig", {})["thinkingLevel"] = suffix.upper()
     thinking_config = generation_config.get("thinkingConfig", {})
     if thinking_config.get("thinkingLevel"):
         thinking_config.pop("thinkingBudget", None)
+    if xhigh_base:
+        level = str(thinking_config.get("thinkingLevel") or "").lower()
+        if level == "xhigh":
+            model = f"{xhigh_base}-xhigh"
+        elif suffix == "xhigh":
+            level = level if level in {"low", "medium", "high"} else "high"
+            model = f"{xhigh_base}-{level}"
 
     # 针对 Gemini 模型：根据思考设置映射至真实的 Antigravity 后端模型 ID
     if "gemini" in model.lower():
@@ -766,7 +773,8 @@ async def normalize_antigravity_request(
 
     result = strip_chatbox_runtime_description(request)
     model = result.get("model", "")
-    generation_config = (result.get("generationConfig") or {}).copy()  # 创建副本避免修改原对象
+    legacy_generation = result.pop("generation_config", None)
+    generation_config = (result.get("generationConfig") or legacy_generation or {}).copy()
     # 记录原始请求
     log.debug(f"[ANTIGRAVITY_FIX] 原始请求 - 模型: {model}, generationConfig: {generation_config}")
 
@@ -774,14 +782,13 @@ async def normalize_antigravity_request(
     return_thoughts = await get_return_thoughts_to_frontend()
 
     root_tc = result.pop("thinkingConfig", None)
+    snake_root_tc = result.pop("thinking_config", None)
     if root_tc is None:
-        root_tc = result.pop("thinking_config", None)
-    if root_tc is not None and "thinkingConfig" not in generation_config:
-        if isinstance(root_tc, dict):
-            # thinking_budget snake_case 归一为 thinkingBudget
-            if "thinkingBudget" not in root_tc and "thinking_budget" in root_tc:
-                root_tc["thinkingBudget"] = root_tc.pop("thinking_budget")
-        generation_config["thinkingConfig"] = root_tc
+        root_tc = snake_root_tc
+    snake_tc = generation_config.pop("thinking_config", root_tc)
+    thinking_config = generation_config.get("thinkingConfig", snake_tc)
+    if isinstance(thinking_config, dict):
+        generation_config["thinkingConfig"] = canonical_thinking_config(thinking_config)
 
     model = _normalize_antigravity_request(result, model, generation_config, return_thoughts)
     result["model"] = model

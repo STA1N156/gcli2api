@@ -12,23 +12,29 @@ REPLY_TOOL_DESCRIPTION = (
     "将本次回复交给聊天界面显示。遵守现有输出规则，"
     "正文及需要附带的全部内容等全部放入 content。"
 )
+SHORT_THINKING_INSTRUCTION = (
+    "内部思考保持简短、抽象，只用中性的英文概括要点。"
+    "思考时不要转录、解码、引用或逐字写出敏感、血腥、暴力或露骨的词语。"
+)
 
 
-def apply_anti_truncation(payload: Dict[str, Any]) -> Dict[str, Any]:
+def apply_anti_truncation(payload: Dict[str, Any], *, latest_user_only: bool = False) -> Dict[str, Any]:
     """Add the reply tool without mutating messages or overriding caller-owned tools."""
     request = payload.get("request", {})
     tools = request.get("tools") or []
     declarations = [
         declaration
         for tool in tools
-        for declaration in tool.get("functionDeclarations", [])
+        for declaration in tool.get("functionDeclarations", tool.get("function_declarations", []))
     ]
     config = request.get("toolConfig") or {}
-    function_config = config.get("functionCallingConfig") or {}
+    function_config = config.get("functionCallingConfig") or config.get("function_calling_config") or {}
     # RP-Hub may already supply output_reply. Its caller must receive that tool
     # unchanged. Explicit required/none/named choices also belong to the caller.
     if any(item.get("name") == REPLY_TOOL_NAME for item in declarations) or (
-        function_config.get("mode") in ("ANY", "NONE")
+        str(function_config.get("mode", "")).upper() in ("ANY", "NONE")
+        or function_config.get("allowedFunctionNames")
+        or function_config.get("allowed_function_names")
     ):
         return payload
 
@@ -54,7 +60,7 @@ def apply_anti_truncation(payload: Dict[str, Any]) -> Dict[str, Any]:
         function_config["allowedFunctionNames"] = [REPLY_TOOL_NAME]
     system_instruction = dict(request.get("systemInstruction") or {})
     system_parts = list(system_instruction.get("parts") or [])
-    if not any(REPLY_TOOL_INSTRUCTION in part.get("text", "") for part in system_parts):
+    if not any(REPLY_TOOL_INSTRUCTION in (part.get("text") or "") for part in system_parts):
         system_parts.append({"text": REPLY_TOOL_INSTRUCTION})
     system_instruction["parts"] = system_parts
     contents = list(request.get("contents") or [])
@@ -63,6 +69,8 @@ def apply_anti_truncation(payload: Dict[str, Any]) -> Dict[str, Any]:
         content = contents[index]
         parts = content.get("parts") or []
         if content.get("role") != "user" or (parts and all("functionResponse" in part for part in parts)):
+            if latest_user_only:
+                break
             continue
         if not parts or not (parts[0].get("text") or "").startswith(reminder):
             contents[index] = {**content, "parts": [{"text": reminder}, *parts]}
@@ -74,7 +82,10 @@ def apply_anti_truncation(payload: Dict[str, Any]) -> Dict[str, Any]:
             "contents": contents,
             "systemInstruction": system_instruction,
             "tools": [*tools, {"functionDeclarations": [reply_tool]}],
-            "toolConfig": {**config, "functionCallingConfig": function_config},
+            "toolConfig": {
+                **{key: value for key, value in config.items() if key != "function_calling_config"},
+                "functionCallingConfig": function_config,
+            },
         },
     }
 
@@ -97,11 +108,13 @@ def move_system_to_first_user(request: Dict[str, Any]) -> Dict[str, Any]:
     return request
 
 
-def latest_user_text_parts(request: Dict[str, Any]) -> list:
+def latest_user_text_parts(request: Dict[str, Any], *, latest_user_only: bool = False) -> list:
     """Keep original user parts identifiable after a system-prompt move."""
     for content in reversed(request.get("contents") or []):
         parts = content.get("parts") or []
         if content.get("role") != "user" or (parts and all("functionResponse" in part for part in parts)):
+            if latest_user_only:
+                return []
             continue
         return [part for part in parts if isinstance(part.get("text"), str)
                 and part["text"] != f"{REPLY_TOOL_INSTRUCTION}\n"]

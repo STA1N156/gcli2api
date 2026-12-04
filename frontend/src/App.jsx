@@ -2,7 +2,6 @@ import { Suspense, lazy, useEffect, useState } from "react";
 import {
   Activity,
   ArrowUpRight,
-  ChevronsUpDown,
   HelpCircle,
   KeyRound,
   Loader2,
@@ -24,6 +23,7 @@ const UploadPage = lazy(() => import("./pages/Upload"));
 const Config = lazy(() => import("./pages/Config"));
 const About = lazy(() => import("./pages/About"));
 const RuntimeLogs = lazy(() => import("./pages/RuntimeLogs"));
+const Vertex = lazy(() => import("./pages/Vertex"));
 const preview = import.meta.env.VITE_PANEL_PREVIEW === "1";
 const tabs = [
   {
@@ -32,22 +32,40 @@ const tabs = [
     icon: KeyRound,
     component: Credentials,
   },
-  { id: "oauth", label: "OAuth 认证", icon: Sparkles, component: OAuth },
+  { id: "oauth", label: "授权登录", icon: Sparkles, component: OAuth },
   { id: "upload", label: "批量导入", icon: Upload, component: UploadPage },
   { id: "logs", label: "运行日志", icon: Terminal, component: RuntimeLogs },
   { id: "config", label: "配置管理", icon: Settings2, component: Config },
-  { id: "about", label: "项目信息", icon: HelpCircle, component: About },
+  { id: "about", label: "API 接入与版本", icon: HelpCircle, component: About },
 ];
+const vertexTabs = [
+  { id: "vertex", label: "Vertex Key 管理", icon: KeyRound, component: Vertex },
+  ...tabs.filter((tab) => ["logs", "config", "about"].includes(tab.id)),
+];
+
+function currentRoute() {
+  const [workspace, page] = location.hash.slice(1).split("/");
+  const vertex = workspace === "vertex";
+  const available = vertex ? vertexTabs : tabs;
+  return {
+    workspace: vertex ? "vertex" : "antigravity",
+    page: available.some(tab => tab.id === page) ? page : available[0].id,
+  };
+}
 
 export default function App() {
   const [loggedIn, setLoggedIn] = useState(
     () => preview || !!localStorage.getItem("panelToken"),
   );
-  const [activeTab, setActiveTab] = useState("credentials");
+  const [route, setRoute] = useState(currentRoute);
+  const { workspace, page: activeTab } = route;
   const [mobileNav, setMobileNav] = useState(false);
   const [version, setVersion] = useState(null);
   const [checking, setChecking] = useState(false);
-  const current = tabs.find((tab) => tab.id === activeTab);
+  const isVertex = workspace === "vertex";
+  const workspaceTabs = isVertex ? vertexTabs : tabs;
+  const homeTab = isVertex ? "vertex" : "credentials";
+  const current = workspaceTabs.find((tab) => tab.id === activeTab);
   const Page = current.component;
   useEffect(() => {
     api
@@ -55,10 +73,28 @@ export default function App() {
       .then(({ data }) => setVersion(data))
       .catch(() => {});
   }, []);
-  const navigate = (id) => {
-    setActiveTab(id);
+  useEffect(() => {
+    const sync = () => {
+      setRoute(currentRoute());
+      setMobileNav(false);
+      window.scrollTo(0, 0);
+    };
+    window.addEventListener("hashchange", sync);
+    return () => window.removeEventListener("hashchange", sync);
+  }, []);
+  useEffect(() => {
+    document.title = loggedIn ? current.label + " · " + (isVertex ? "Vertex" : "Antigravity") + " · GCLI2API" : "登录 · GCLI2API";
+  }, [current.label, isVertex, loggedIn]);
+  const navigate = (id, target = workspace) => {
+    location.hash = target + "/" + id;
     setMobileNav(false);
   };
+  useEffect(() => {
+    if (!mobileNav) return;
+    const onKey = event => { if (event.key === "Escape") setMobileNav(false); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [mobileNav]);
   const checkUpdate = async () => {
     setChecking(true);
     try {
@@ -88,7 +124,7 @@ export default function App() {
       </Suspense>
     );
   return (
-    <div className="app-shell">
+    <div className="app-shell" data-workspace={workspace}>
       {mobileNav && (
         <button
           className="nav-backdrop"
@@ -102,36 +138,28 @@ export default function App() {
           href="#"
           onClick={(e) => {
             e.preventDefault();
-            navigate("credentials");
+            navigate(homeTab);
           }}
         >
           <span className="brand-mark">
             <Sparkles size={23} strokeWidth={1.8} />
           </span>
-          <span>
-            Antigravity<span className="brand-caption">AN CONSOLE</span>
-          </span>
+          <span>GCLI2API</span>
         </a>
-        <div className="workspace">
-          <span className="workspace-avatar">AN</span>
-          <span>
-            <strong>AN 工作空间</strong>
-            <small>Antigravity API</small>
-          </span>
-          <ChevronsUpDown size={15} />
+        <div className="workspace-picker" role="group" aria-label="切换工作空间">
+          <button aria-pressed={!isVertex} onClick={() => navigate("credentials", "antigravity")}>Antigravity</button>
+          <button aria-pressed={isVertex} onClick={() => navigate("vertex", "vertex")}>Vertex</button>
         </div>
-        <span className="nav-label">工作空间</span>
         <nav aria-label="主导航">
-          {tabs.map(({ id, label, icon: Icon }, index) => (
+          {workspaceTabs.map(({ id, label, icon: Icon }) => (
             <button
               key={id}
               aria-current={activeTab === id ? "page" : undefined}
-              className={`nav-item ${activeTab === id ? "active" : ""} ${index === 5 ? "nav-divider" : ""}`}
+              className={`nav-item ${activeTab === id ? "active" : ""} ${id === "logs" ? "nav-divider" : ""}`}
               onClick={() => navigate(id)}
             >
               <Icon size={18} strokeWidth={1.7} />
               <span>{label}</span>
-              {activeTab === id && <span className="nav-dot" />}
             </button>
           ))}
         </nav>
@@ -164,7 +192,7 @@ export default function App() {
               {mobileNav ? <X size={20} /> : <Menu size={20} />}
             </button>
             <span className="breadcrumb">
-              工作空间 <span>/</span> <strong>{current.label}</strong>
+              {isVertex ? "Vertex" : "Antigravity"} <span>/</span> <strong>{current.label}</strong>
             </span>
           </div>
           <div className="flex items-center gap-3">
@@ -181,13 +209,14 @@ export default function App() {
             >
               <ArrowUpRight size={18} />
             </a>
-            <span className="topbar-avatar">AN</span>
+            <button className="btn btn-secondary workspace-shortcut" onClick={() => navigate(isVertex ? "credentials" : "vertex", isVertex ? "antigravity" : "vertex")}>
+              切换到 {isVertex ? "Antigravity" : "Vertex"}
+            </button>
           </div>
         </header>
         <main className="main-content">
           <div className="page-heading">
             <div>
-              <span className="eyebrow">ANTIGRAVITY</span>
               <h1>{current.label}</h1>
             </div>
             {activeTab === "credentials" && (
@@ -208,13 +237,13 @@ export default function App() {
             />
           </Suspense>
           <footer className="page-footer">
-            <span>AN Console</span>
+            <span>GCLI2API</span>
             <span>基于 AGY2API · {version?.version || "本地开发"}</span>
           </footer>
         </main>
         <nav className="mobile-bottom-nav" aria-label="快捷导航">
-          {tabs
-            .filter((tab) => ["credentials", "logs", "config"].includes(tab.id))
+          {workspaceTabs
+            .filter((tab) => [homeTab, "logs", "config"].includes(tab.id))
             .map(({ id, label, icon: Icon }) => (
               <button
                 key={id}

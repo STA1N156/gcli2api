@@ -96,8 +96,7 @@ def _get_cached_config(key: str, default: Any = None) -> Any:
     return _config_cache.get(key, default)
 
 
-async def get_config_value(key: str, default: Any = None, env_var: Optional[str] = None) -> Any:
-    """Get configuration value with priority: ENV > Storage > default."""
+async def _refresh_config_if_needed():
     global _config_loaded_at
 
     # 每个 Worker 定期从共享存储刷新，避免长期读取其他 Worker 保存前的旧值
@@ -106,6 +105,16 @@ async def get_config_value(key: str, default: Any = None, env_var: Optional[str]
     elif time.monotonic() - _config_loaded_at >= _CONFIG_REFRESH_INTERVAL:
         _config_loaded_at = time.monotonic()
         await reload_config()
+
+
+async def get_config_entries(prefix: str) -> dict[str, Any]:
+    await _refresh_config_if_needed()
+    return {key.removeprefix(prefix): value for key, value in _config_cache.items() if key.startswith(prefix)}
+
+
+async def get_config_value(key: str, default: Any = None, env_var: Optional[str] = None) -> Any:
+    """Get configuration value with priority: ENV > Storage > default."""
+    await _refresh_config_if_needed()
 
     # Priority 1: Environment variable
     if env_var and os.getenv(env_var):
@@ -141,6 +150,16 @@ async def get_max_retry_credentials() -> int:
     if value is None:
         value = await get_config_value("retry_429_max_retries", 5)
     return max(1, int(value))
+
+
+async def get_vertex_max_retry_credentials() -> int:
+    """Maximum distinct Vertex keys attempted per request, including the first."""
+    return max(1, int(await get_config_value("vertex_max_retry_credentials", 5)))
+
+
+async def get_vertex_retries_per_key() -> int:
+    """Additional attempts on the same Vertex key after HTTP 429."""
+    return max(0, int(await get_config_value("vertex_retries_per_key", 0)))
 
 
 async def get_credential_retry_limit_enabled() -> bool:

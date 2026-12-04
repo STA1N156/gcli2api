@@ -599,6 +599,8 @@ def convert_tool_choice_to_tool_config(tool_choice: Any) -> Optional[Dict[str, A
         
         if choice_type == "auto":
             return {"functionCallingConfig": {"mode": "AUTO"}}
+        elif choice_type == "none":
+            return {"functionCallingConfig": {"mode": "NONE"}}
         elif choice_type == "any":
             return {"functionCallingConfig": {"mode": "ANY"}}
         elif choice_type == "tool":
