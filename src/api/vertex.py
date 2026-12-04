@@ -50,6 +50,7 @@ MODELS = (
 )
 PREFIX = "vertex/"
 STREAM_REPLY_PREFIX = "流式抗截断/"
+_MAX_OUTPUT_TOKENS = 65_535
 GLOBAL_ENDPOINT = (
     "https://aiplatform.googleapis.com/v1beta1/projects/{project_id}/locations/global"
     "/publishers/google/models"
@@ -131,6 +132,9 @@ def _normalize_generation_config(payload: dict, request: dict, model: str, defau
     if generation is not None and not isinstance(generation, dict):
         return
     generation = dict(generation or {})
+    generation.pop("max_output_tokens", None)
+    generation["maxOutputTokens"] = _MAX_OUTPUT_TOKENS
+    payload["generationConfig"] = generation
     top_k = generation.get("topK", generation.get("top_k"))
     if type(top_k) is int:
         generation["topK"] = min(64, max(1, top_k))
@@ -166,7 +170,6 @@ def _normalize_generation_config(payload: dict, request: dict, model: str, defau
         thinking["thinkingLevel"] = default_level
     thinking["includeThoughts"] = include_thoughts
     generation["thinkingConfig"] = thinking
-    payload["generationConfig"] = generation
 
 
 def _payload(
