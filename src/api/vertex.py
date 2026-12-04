@@ -50,11 +50,6 @@ MODELS = (
 )
 PREFIX = "vertex/"
 STREAM_REPLY_PREFIX = "流式抗截断/"
-_INCOMPLETE_TOOL_ERROR = re.compile(
-    r"(?:status_code=(?:400|502),\s*)?Vertex (?:Express )?ended before completing a tool call\.?",
-    re.IGNORECASE,
-)
-_OUTPUT_LIMIT_MESSAGE = "输出达到客户端设置的最大上限，请调整客户端的 MAX_TOKENS"
 GLOBAL_ENDPOINT = (
     "https://aiplatform.googleapis.com/v1beta1/projects/{project_id}/locations/global"
     "/publishers/google/models"
@@ -357,8 +352,6 @@ class _ReplyParts:
 
 
 def _error(status: int, message: str, headers=None) -> JSONResponse:
-    if status in (400, 502) and _INCOMPLETE_TOOL_ERROR.fullmatch(message.strip()):
-        message = _OUTPUT_LIMIT_MESSAGE
     message = re.sub(r"\b(?:express|tier)\b[ \t]*", "", message, flags=re.IGNORECASE | re.ASCII).strip()
     message = message or "Vertex request failed"
     return JSONResponse({"error": {"code": status, "message": message}}, status, headers=headers)
@@ -438,11 +431,6 @@ async def _request(body: dict, native: bool = False, *, collecting: bool = False
                                 if not isinstance(data, dict):
                                     raise ValueError("Invalid Vertex Express stream event")
                                 if "error" in data:
-                                    error = data["error"]
-                                    message = error.get("message") if isinstance(error, dict) else error
-                                    if isinstance(message, str) and _INCOMPLETE_TOOL_ERROR.fullmatch(message.strip()):
-                                        yield _error(502, _OUTPUT_LIMIT_MESSAGE)
-                                        return
                                     yield _error(502, "Vertex Express returned a stream error")
                                     return
                                 if not has_output:
@@ -470,7 +458,7 @@ async def _request(body: dict, native: bool = False, *, collecting: bool = False
                             else:
                                 yield event
                         if processor and processor.pending:
-                            yield _error(502, _OUTPUT_LIMIT_MESSAGE)
+                            yield _error(502, "Vertex Express ended before completing a tool call")
                             return
                         if not has_output:
                             log.warning(f"[VERTEX] {model} 流结束时没有返回可用内容")
