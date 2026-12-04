@@ -194,7 +194,7 @@ async def parse_and_log_cooldown(
 
 # ==================== 流式响应收集 ====================
 
-async def collect_streaming_response(stream_generator) -> Response:
+async def collect_streaming_response(stream_generator, *, check_empty_output: bool = True) -> Response:
     """
     将Gemini流式响应收集为一条完整的非流式响应
 
@@ -236,7 +236,7 @@ async def collect_streaming_response(stream_generator) -> Response:
     has_data = False
     line_count = 0
     debug_enabled = log.is_debug_enabled()
-    empty_output_error_enabled = await get_empty_output_error_enabled()
+    empty_output_error_enabled = check_empty_output and await get_empty_output_error_enabled()
 
     if debug_enabled:
         log.debug("[STREAM COLLECTOR] Starting to collect streaming response")
