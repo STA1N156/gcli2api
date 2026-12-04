@@ -1,4 +1,4 @@
-full_hash=93ed0bb3a50562893128dd1a37c3e9e7e21a962b
-short_hash=93ed0bb
-message=feat: add Vertex Express workspace and streaming anti-truncation
-date=2026-12-05 05:34:00 +0800
+full_hash=4fd4fa1ac6b7623d7d1ea00a6eb98455cd1184f4
+short_hash=4fd4fa1
+message=fix(vertex): support model-ending turns and sanitize errors
+date=2026-12-05 06:34:04 +0800
