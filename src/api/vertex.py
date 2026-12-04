@@ -131,6 +131,10 @@ def _normalize_generation_config(payload: dict, request: dict, model: str, defau
     if generation is not None and not isinstance(generation, dict):
         return
     generation = dict(generation or {})
+    top_k = generation.get("topK", generation.get("top_k"))
+    if type(top_k) is int:
+        generation["topK"] = min(64, max(1, top_k))
+        generation.pop("top_k", None)
     if model.startswith(("gemini-3.6-", "gemini-3.7-", "gemini-3.8-", "gemini-4-")):
         for name in ("frequencyPenalty", "presencePenalty", "frequency_penalty", "presence_penalty"):
             generation.pop(name, None)
