@@ -135,9 +135,17 @@ def _normalize_generation_config(payload: dict, request: dict, model: str, defau
     if type(top_k) is int:
         generation["topK"] = min(64, max(1, top_k))
         generation.pop("top_k", None)
-    if model.startswith(("gemini-3.6-", "gemini-3.7-", "gemini-3.8-", "gemini-4-")):
-        for name in ("frequencyPenalty", "presencePenalty", "frequency_penalty", "presence_penalty"):
+    supports_penalties = not model.startswith(("gemini-3.6-", "gemini-3.7-", "gemini-3.8-", "gemini-4-"))
+    for name, alias in (("frequencyPenalty", "frequency_penalty"), ("presencePenalty", "presence_penalty")):
+        if not supports_penalties:
             generation.pop(name, None)
+            generation.pop(alias, None)
+            continue
+        penalty = generation.get(name, generation.get(alias))
+        if type(penalty) in (int, float):
+            # Keep the upper bound below 2 even after conversion to float32.
+            generation[name] = min(1.9999999, max(-2, penalty))
+            generation.pop(alias, None)
     snake_thinking = generation.pop("thinking_config", None)
     thinking = generation.get("thinkingConfig", snake_thinking)
     if thinking is None:
