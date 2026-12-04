@@ -14,7 +14,7 @@ from log import log
 from src.agy_transport import NativeTransport, bridge
 
 
-GENERATION_TIMEOUT_SECONDS = 900.0
+GENERATION_TIMEOUT_SECONDS = 18 * 60.0
 
 
 _CLIENT_KWARGS = {
