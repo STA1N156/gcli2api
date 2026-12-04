@@ -293,6 +293,7 @@ class _ReplyParts:
         self.pending_replies = set()
         self.pending_tools = {}
         self.emitted = {}
+        self.seen_candidates = set()
         self.finished_candidates = set()
 
     @property
@@ -303,6 +304,7 @@ class _ReplyParts:
         candidates = []
         for position, candidate in enumerate(data.get("candidates") or []):
             index = candidate.get("index", position)
+            self.seen_candidates.add(index)
             if candidate.get("finishReason"):
                 self.finished_candidates.add(index)
             content = candidate.get("content") or {}
@@ -349,7 +351,7 @@ class _ReplyParts:
             if parts or candidate.get("finishReason"):
                 candidates.append({**candidate, "content": {**content, "parts": parts}})
 
-        if not candidates and not data.get("usageMetadata") and not data.get("promptFeedback"):
+        if not candidates and not any(value for key, value in data.items() if key != "candidates"):
             return None
         return {**data, "candidates": candidates}
 
@@ -360,7 +362,7 @@ def _error(status: int, message: str, headers=None) -> JSONResponse:
     return JSONResponse({"error": {"code": status, "message": message}}, status, headers=headers)
 
 
-async def _request(body: dict, streaming: bool, native: bool = False, *, collecting: bool = False):
+async def _request(body: dict, native: bool = False, *, collecting: bool = False):
     alias = body["model"]
     model, default_level = _model_and_level(alias)
     if model not in MODELS:
@@ -372,8 +374,7 @@ async def _request(body: dict, streaming: bool, native: bool = False, *, collect
         return
 
     stream_reply = alias.startswith(STREAM_REPLY_PREFIX)
-    check_empty = streaming and stream_reply and await get_empty_output_error_enabled()
-    method = "streamGenerateContent" if streaming else "generateContent"
+    check_empty = stream_reply and await get_empty_output_error_enabled()
     payload, unwrap_reply, caller_streams_tools = _payload(
         body["request"], stream_reply, model, default_level, await get_return_thoughts_to_frontend(),
     )
@@ -395,8 +396,8 @@ async def _request(body: dict, streaming: bool, native: bool = False, *, collect
             endpoint = GLOBAL_ENDPOINT.format(project_id=entry["project_id"])
             try:
                 async with client.stream(
-                    "POST", f"{endpoint}/{model}:{method}", json=payload, headers={"x-goog-api-key": key},
-                    params={"alt": "sse"} if streaming else None,
+                    "POST", f"{endpoint}/{model}:streamGenerateContent", json=payload,
+                    headers={"x-goog-api-key": key}, params={"alt": "sse"},
                 ) as response:
                     if not response.is_success:
                         status = response.status_code
@@ -415,14 +416,14 @@ async def _request(body: dict, streaming: bool, native: bool = False, *, collect
                         except (ValueError, TypeError, KeyError, IndexError):
                             message = f"Vertex Express returned HTTP {status}"
                         result = _error(status, message, headers)
-                    elif not streaming:
-                        await response.aread()
-                        result = JSONResponse(response.json())
-                        break
                     else:
-                        processor = _ReplyParts(unwrap_reply, native and caller_streams_tools) if stream_reply else None
+                        processor = (
+                            _ReplyParts(unwrap_reply, native and caller_streams_tools)
+                            if stream_reply or collecting else None
+                        )
                         has_output = not check_empty
                         initial_events = []
+                        incomplete_tool = False
                         async for line in response.aiter_lines():
                             if not line.startswith("data:"):
                                 continue
@@ -436,6 +437,17 @@ async def _request(body: dict, streaming: bool, native: bool = False, *, collect
                                 if not isinstance(data, dict):
                                     raise ValueError("Invalid Vertex Express stream event")
                                 if "error" in data:
+                                    error = data["error"]
+                                    message = error.get("message") if isinstance(error, dict) else error
+                                    if isinstance(message, str) and re.fullmatch(
+                                        r"Vertex (?:Express )?ended before completing a tool call\.?",
+                                        message.strip(), flags=re.IGNORECASE,
+                                    ):
+                                        incomplete_tool = True
+                                        if isinstance(data.get("usageMetadata"), dict):
+                                            usage = {"usageMetadata": data["usageMetadata"]}
+                                            initial_events.append(f"data: {json.dumps(usage)}\n\n".encode())
+                                        break
                                     yield _error(502, "Vertex Express returned a stream error")
                                     return
                                 if not has_output:
@@ -462,10 +474,12 @@ async def _request(body: dict, streaming: bool, native: bool = False, *, collect
                                 initial_events.clear()
                             else:
                                 yield event
-                        if processor and processor.pending:
+                        if processor and (processor.pending or incomplete_tool):
                             for buffered in initial_events:
                                 yield buffered
                             unfinished = processor.pending_replies | processor.pending_tools.keys()
+                            if incomplete_tool:
+                                unfinished |= processor.seen_candidates or {0}
                             unfinished -= processor.finished_candidates
                             if unfinished:
                                 candidates = [{"index": index, "finishReason": "STOP"} for index in sorted(unfinished)]
@@ -493,13 +507,10 @@ async def _request(body: dict, streaming: bool, native: bool = False, *, collect
 
 
 def stream_request(body: dict, native: bool = False):
-    return _request(body, streaming=True, native=native)
+    return _request(body, native=native)
 
 
 async def non_stream_request(body: dict):
-    if body["model"].startswith(STREAM_REPLY_PREFIX):
-        async with aclosing(_request(body, streaming=True, collecting=True)) as stream:
-            # The Vertex stream already handles empty output and incomplete tool calls.
-            return await collect_streaming_response(stream, check_empty_output=False)
-    async with aclosing(_request(body, streaming=False)) as result:
-        return await anext(result)
+    async with aclosing(_request(body, collecting=True)) as stream:
+        # The Vertex stream already handles empty output and incomplete tool calls.
+        return await collect_streaming_response(stream, check_empty_output=False)

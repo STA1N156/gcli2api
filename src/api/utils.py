@@ -6,6 +6,7 @@ Base API Client - 共用的 API 客户端基础功能
 import json
 import time
 from datetime import datetime, timezone
+from itertools import groupby
 from typing import Any, Dict, Optional
 
 from fastapi import Response
@@ -194,243 +195,101 @@ async def parse_and_log_cooldown(
 
 # ==================== 流式响应收集 ====================
 
+def _text_chunk_kind(part: dict) -> str | None:
+    if isinstance(part.get("text"), str) and part.keys() <= {"text", "thought"}:
+        return "thought" if part.get("thought") else "text"
+    return None
+
+
 async def collect_streaming_response(stream_generator, *, check_empty_output: bool = True) -> Response:
-    """
-    将Gemini流式响应收集为一条完整的非流式响应
-
-    Args:
-        stream_generator: 流式响应生成器，产生 "data: {json}" 格式的行或Response对象
-
-    Returns:
-        Response: 合并后的完整响应对象
-
-    Example:
-        >>> async for line in stream_generator:
-        ...     # line format: "data: {...}" or Response object
-        >>> response = await collect_streaming_response(stream_generator)
-    """
-    # 初始化响应结构
-    merged_response = {
-        "response": {
-            "candidates": [{
-                "content": {
-                    "parts": [],
-                    "role": "model"
-                },
-                "finishReason": None,
-                "safetyRatings": [],
-                "citationMetadata": None
-            }],
-            "usageMetadata": {
-                "promptTokenCount": 0,
-                "candidatesTokenCount": 0,
-                "totalTokenCount": 0
-            }
-        }
-    }
-
-    collected_text = []  # 用于收集文本内容
-    collected_thought_text = []  # 用于收集思维链内容
-    collected_other_parts = []  # 用于收集其他类型的parts（图片、文件、工具调用等）
-    collected_tool_parts_count = 0  # 记录工具调用相关part数量
-    has_data = False
+    """Collect Gemini SSE events into a non-streaming response."""
+    merged_response = {}
+    candidates_by_index = {}
     line_count = 0
-    debug_enabled = log.is_debug_enabled()
     empty_output_error_enabled = check_empty_output and await get_empty_output_error_enabled()
-
-    if debug_enabled:
-        log.debug("[STREAM COLLECTOR] Starting to collect streaming response")
 
     try:
         async for line in stream_generator:
             line_count += 1
-
-            # 如果收到的是Response对象（错误），直接返回
             if isinstance(line, Response):
-                if debug_enabled:
-                    log.debug(f"[STREAM COLLECTOR] 收到错误Response，状态码: {line.status_code}")
                 return line
-
-            # 处理 bytes 类型
             if isinstance(line, bytes):
-                line_str = line.decode('utf-8', errors='ignore')
-                if debug_enabled:
-                    log.debug(f"[STREAM COLLECTOR] Processing bytes line {line_count}: {line_str[:200] if line_str else 'empty'}")
-            elif isinstance(line, str):
-                line_str = line
-                if debug_enabled:
-                    log.debug(f"[STREAM COLLECTOR] Processing line {line_count}: {line_str[:200] if line_str else 'empty'}")
-            else:
-                if debug_enabled:
-                    log.debug(f"[STREAM COLLECTOR] Skipping non-string/bytes line: {type(line)}")
+                line = line.decode("utf-8", errors="ignore")
+            if not isinstance(line, str) or not line.startswith("data: "):
                 continue
 
-            # 解析流式数据行
-            if not line_str.startswith("data: "):
-                if debug_enabled:
-                    log.debug(f"[STREAM COLLECTOR] Skipping line without 'data: ' prefix: {line_str[:100]}")
-                continue
-
-            raw = line_str[6:].strip()
+            raw = line[6:].strip()
             if raw == "[DONE]":
-                if debug_enabled:
-                    log.debug("[STREAM COLLECTOR] Received [DONE] marker")
                 break
-
             try:
-                if debug_enabled:
-                    log.debug(f"[STREAM COLLECTOR] Parsing JSON: {raw[:200]}")
                 chunk = json.loads(raw)
-                has_data = True
-                if debug_enabled:
-                    log.debug(f"[STREAM COLLECTOR] Chunk keys: {chunk.keys() if isinstance(chunk, dict) else type(chunk)}")
+            except ValueError:
+                continue
+            if not isinstance(chunk, dict):
+                continue
 
-                # 提取响应对象
-                response_obj = chunk.get("response", {})
-                if not response_obj:
-                    if debug_enabled:
-                        log.debug("[STREAM COLLECTOR] No 'response' key in chunk, trying direct access")
-                    response_obj = chunk  # 尝试直接使用chunk
+            response = chunk.get("response") or chunk
+            if not isinstance(response, dict):
+                continue
+            merged_response.update({
+                key: value for key, value in response.items()
+                if key not in ("candidates", "usageMetadata", "error")
+            })
+            usage = response.get("usageMetadata")
+            if isinstance(usage, dict) and usage:
+                merged_response.setdefault("usageMetadata", {}).update(usage)
 
-                # 元数据可能单独出现在没有 candidates 的首段或末段。
-                if response_obj.get("modelVersion"):
-                    merged_response["response"]["modelVersion"] = response_obj["modelVersion"]
-                usage = response_obj.get("usageMetadata")
-                if usage:
-                    merged_response["response"]["usageMetadata"].update(usage)
-
-                candidates = response_obj.get("candidates", [])
-                if debug_enabled:
-                    log.debug(f"[STREAM COLLECTOR] Found {len(candidates)} candidates")
-                if not candidates:
-                    if debug_enabled:
-                        log.debug(f"[STREAM COLLECTOR] No candidates in chunk, chunk structure: {list(chunk.keys()) if isinstance(chunk, dict) else type(chunk)}")
+            for position, incoming in enumerate(response.get("candidates") or []):
+                if not isinstance(incoming, dict):
                     continue
+                index = incoming.get("index", position)
+                if type(index) is not int:
+                    index = position
+                candidate = candidates_by_index.get(index)
+                if candidate is None:
+                    candidate = {"content": {"role": "model", "parts": []}}
+                    candidates_by_index[index] = candidate
+                candidate.update({key: value for key, value in incoming.items() if key != "content"})
+                content = incoming.get("content")
+                if isinstance(content, dict):
+                    candidate["content"].update({key: value for key, value in content.items() if key != "parts"})
+                    candidate["content"]["parts"].extend(
+                        part for part in content.get("parts") or [] if isinstance(part, dict)
+                    )
 
-                candidate = candidates[0]
-
-                # 收集文本内容
-                content = candidate.get("content", {})
-                parts = content.get("parts", [])
-                if debug_enabled:
-                    log.debug(f"[STREAM COLLECTOR] Processing {len(parts)} parts from candidate")
-
-                for part in parts:
-                    if not isinstance(part, dict):
-                        continue
-
-                    # 优先保留工具调用相关 part（functionCall / functionResponse）
-                    # 避免在 stream2nostream 模式下工具调用丢失
-                    if "functionCall" in part or "functionResponse" in part or "function_call" in part:
-                        collected_other_parts.append(part)
-                        collected_tool_parts_count += 1
-                        if debug_enabled:
-                            log.debug(f"[STREAM COLLECTOR] Collected tool part: {list(part.keys())}")
-                        continue
-
-                    # 处理文本内容
-                    text = part.get("text", "")
-                    if text:
-                        # 区分普通文本和思维链
-                        if part.get("thought", False):
-                            collected_thought_text.append(text)
-                            if debug_enabled:
-                                log.debug(f"[STREAM COLLECTOR] Collected thought text: {text[:100]}")
-                        else:
-                            collected_text.append(text)
-                            if debug_enabled:
-                                log.debug(f"[STREAM COLLECTOR] Collected regular text: {text[:100]}")
-                    # 处理非文本内容（图片、文件等）
-                    elif "inlineData" in part or "fileData" in part or "executableCode" in part or "codeExecutionResult" in part:
-                        collected_other_parts.append(part)
-                        if debug_enabled:
-                            log.debug(f"[STREAM COLLECTOR] Collected non-text part: {list(part.keys())}")
-
-                # 收集其他信息（使用最后一个块的值）
-                if candidate.get("finishReason"):
-                    merged_response["response"]["candidates"][0]["finishReason"] = candidate["finishReason"]
-
-                if candidate.get("safetyRatings"):
-                    merged_response["response"]["candidates"][0]["safetyRatings"] = candidate["safetyRatings"]
-
-                if candidate.get("citationMetadata"):
-                    merged_response["response"]["candidates"][0]["citationMetadata"] = candidate["citationMetadata"]
-
-            except json.JSONDecodeError as e:
-                if debug_enabled:
-                    log.debug(f"[STREAM COLLECTOR] Failed to parse JSON chunk: {e}")
-                continue
-            except Exception as e:
-                if debug_enabled:
-                    log.debug(f"[STREAM COLLECTOR] Error processing chunk: {e}")
-                continue
-
-    except Exception as e:
-        log.error(f"[STREAM COLLECTOR] Error collecting stream after {line_count} lines: {e}")
+    except Exception as error:
+        log.error(f"[STREAM COLLECTOR] Error collecting stream after {line_count} lines: {error}")
         return Response(
-            content=json.dumps({"error": f"收集流式响应失败: {str(e)}"}),
+            content=json.dumps({"error": f"收集流式响应失败: {error}"}),
             status_code=500,
-            media_type="application/json"
+            media_type="application/json",
         )
 
-    if debug_enabled:
-        log.debug(f"[STREAM COLLECTOR] Finished iteration, has_data={has_data}, line_count={line_count}")
+    candidates = []
+    for _, candidate in sorted(candidates_by_index.items()):
+        content = candidate["content"]
+        merged_parts = []
+        for kind, group in groupby(content["parts"], key=_text_chunk_kind):
+            if kind is None:
+                merged_parts.extend(group)
+            else:
+                part = {"text": "".join(chunk["text"] for chunk in group)}
+                if kind == "thought":
+                    part["thought"] = True
+                merged_parts.append(part)
+        content["parts"] = merged_parts
+        candidates.append(candidate)
+    if candidates or "promptFeedback" not in merged_response:
+        merged_response["candidates"] = candidates
 
-    # 如果没有收集到任何数据，返回错误
-    if not has_data:
-        if empty_output_error_enabled:
-            log.error(f"[STREAM COLLECTOR] No data collected from stream after {line_count} lines")
-            return build_empty_model_output_response()
-
-    # 组装最终的parts
-    final_parts = []
-
-    # 先添加思维链内容（如果有）
-    if collected_thought_text:
-        final_parts.append({
-            "text": "".join(collected_thought_text),
-            "thought": True
-        })
-
-    # 再添加普通文本内容
-    if collected_text:
-        final_parts.append({
-            "text": "".join(collected_text)
-        })
-
-    # 添加其他类型的parts（图片、文件等）
-    final_parts.extend(collected_other_parts)
-
-    # 如果没有任何内容，添加空文本
-    if not final_parts:
-        final_parts.append({"text": ""})
-
-    merged_response["response"]["candidates"][0]["content"]["parts"] = final_parts
-
-    if debug_enabled:
-        log.debug(
-            f"[STREAM COLLECTOR] Collected {len(collected_text)} text chunks, "
-            f"{len(collected_thought_text)} thought chunks, {len(collected_other_parts)} other parts "
-            f"(tool parts: {collected_tool_parts_count})"
-        )
-
-    # 去掉嵌套的 "response" 包装（Antigravity格式 -> 标准Gemini格式）
-    if "response" in merged_response and "candidates" not in merged_response:
-        if debug_enabled:
-            log.debug("[STREAM COLLECTOR] 展开response包装")
-        merged_response = merged_response["response"]
-
-    # 返回纯JSON格式
-    if is_empty_model_output_payload(merged_response):
-        if empty_output_error_enabled:
-            log.warning("[STREAM COLLECTOR] Collected stream contains empty model output")
-            return build_empty_model_output_response()
+    if empty_output_error_enabled and is_empty_model_output_payload(merged_response):
+        log.warning("[STREAM COLLECTOR] Collected stream contains empty model output")
+        return build_empty_model_output_response()
 
     return Response(
-        content=json.dumps(merged_response, ensure_ascii=False).encode('utf-8'),
+        content=json.dumps(merged_response, ensure_ascii=False).encode("utf-8"),
         status_code=200,
-        headers={},
-        media_type="application/json"
+        media_type="application/json",
     )
 
 
