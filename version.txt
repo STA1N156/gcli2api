@@ -1,4 +1,4 @@
-full_hash=8486b2d7c3fde1ece80594bfa584cf48031354a3
-short_hash=8486b2d
-message=fix(antigravity): align Hub transport identity and request counters
-date=2026-11-30 14:42:12 +0800
+full_hash=93ed0bb3a50562893128dd1a37c3e9e7e21a962b
+short_hash=93ed0bb
+message=feat: add Vertex Express workspace and streaming anti-truncation
+date=2026-12-05 05:34:00 +0800
