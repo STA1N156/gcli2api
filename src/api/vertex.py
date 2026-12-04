@@ -50,6 +50,11 @@ MODELS = (
 )
 PREFIX = "vertex/"
 STREAM_REPLY_PREFIX = "流式抗截断/"
+_INCOMPLETE_TOOL_ERROR = re.compile(
+    r"(?:status_code=(?:400|502),\s*)?Vertex (?:Express )?ended before completing a tool call\.?",
+    re.IGNORECASE,
+)
+_OUTPUT_LIMIT_MESSAGE = "输出达到客户端设置的最大上限，请调整客户端的 MAX_TOKENS"
 GLOBAL_ENDPOINT = (
     "https://aiplatform.googleapis.com/v1beta1/projects/{project_id}/locations/global"
     "/publishers/google/models"
@@ -293,8 +298,6 @@ class _ReplyParts:
         self.pending_replies = set()
         self.pending_tools = {}
         self.emitted = {}
-        self.seen_candidates = set()
-        self.finished_candidates = set()
 
     @property
     def pending(self) -> bool:
@@ -304,9 +307,6 @@ class _ReplyParts:
         candidates = []
         for position, candidate in enumerate(data.get("candidates") or []):
             index = candidate.get("index", position)
-            self.seen_candidates.add(index)
-            if candidate.get("finishReason"):
-                self.finished_candidates.add(index)
             content = candidate.get("content") or {}
             parts = []
             for part in content.get("parts") or []:
@@ -357,6 +357,8 @@ class _ReplyParts:
 
 
 def _error(status: int, message: str, headers=None) -> JSONResponse:
+    if status in (400, 502) and _INCOMPLETE_TOOL_ERROR.fullmatch(message.strip()):
+        message = _OUTPUT_LIMIT_MESSAGE
     message = re.sub(r"\b(?:express|tier)\b[ \t]*", "", message, flags=re.IGNORECASE | re.ASCII).strip()
     message = message or "Vertex request failed"
     return JSONResponse({"error": {"code": status, "message": message}}, status, headers=headers)
@@ -423,7 +425,6 @@ async def _request(body: dict, native: bool = False, *, collecting: bool = False
                         )
                         has_output = not check_empty
                         initial_events = []
-                        incomplete_tool = False
                         async for line in response.aiter_lines():
                             if not line.startswith("data:"):
                                 continue
@@ -439,15 +440,9 @@ async def _request(body: dict, native: bool = False, *, collecting: bool = False
                                 if "error" in data:
                                     error = data["error"]
                                     message = error.get("message") if isinstance(error, dict) else error
-                                    if isinstance(message, str) and re.fullmatch(
-                                        r"Vertex (?:Express )?ended before completing a tool call\.?",
-                                        message.strip(), flags=re.IGNORECASE,
-                                    ):
-                                        incomplete_tool = True
-                                        if isinstance(data.get("usageMetadata"), dict):
-                                            usage = {"usageMetadata": data["usageMetadata"]}
-                                            initial_events.append(f"data: {json.dumps(usage)}\n\n".encode())
-                                        break
+                                    if isinstance(message, str) and _INCOMPLETE_TOOL_ERROR.fullmatch(message.strip()):
+                                        yield _error(502, _OUTPUT_LIMIT_MESSAGE)
+                                        return
                                     yield _error(502, "Vertex Express returned a stream error")
                                     return
                                 if not has_output:
@@ -474,17 +469,10 @@ async def _request(body: dict, native: bool = False, *, collecting: bool = False
                                 initial_events.clear()
                             else:
                                 yield event
-                        if processor and (processor.pending or incomplete_tool):
-                            for buffered in initial_events:
-                                yield buffered
-                            unfinished = processor.pending_replies | processor.pending_tools.keys()
-                            if incomplete_tool:
-                                unfinished |= processor.seen_candidates or {0}
-                            unfinished -= processor.finished_candidates
-                            if unfinished:
-                                candidates = [{"index": index, "finishReason": "STOP"} for index in sorted(unfinished)]
-                                yield f"data: {json.dumps({'candidates': candidates})}\n\n".encode()
-                        elif not has_output:
+                        if processor and processor.pending:
+                            yield _error(502, _OUTPUT_LIMIT_MESSAGE)
+                            return
+                        if not has_output:
                             log.warning(f"[VERTEX] {model} 流结束时没有返回可用内容")
                             yield build_empty_model_output_response()
                             return
@@ -512,5 +500,5 @@ def stream_request(body: dict, native: bool = False):
 
 async def non_stream_request(body: dict):
     async with aclosing(_request(body, collecting=True)) as stream:
-        # The Vertex stream already handles empty output and incomplete tool calls.
+        # The Vertex stream checks empty output before returning completed responses.
         return await collect_streaming_response(stream, check_empty_output=False)
