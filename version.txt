@@ -1,4 +1,4 @@
-full_hash=d5e5240ad3b4f00f13f8e10b8eeb24cc91efd960
-short_hash=d5e5240
-message=feat(vertex): support proxies per API key
-date=2026-12-05 12:43:13 +0800
+full_hash=2b1050d5bfc1c822f8b52c4e9c2854aaaecc0639
+short_hash=2b1050d
+message=feat(vertex): add shared rotating proxy pool and management panel
+date=2026-12-05 14:56:50 +0800
