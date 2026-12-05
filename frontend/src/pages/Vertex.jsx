@@ -20,6 +20,7 @@ export default function Vertex() {
   const [data, setData] = useState(null);
   const [key, setKey] = useState("");
   const [projectId, setProjectId] = useState("");
+  const [proxyUrl, setProxyUrl] = useState("");
   const [keysOpen, setKeysOpen] = useState(false);
   const [editing, setEditing] = useState(null);
   const [query, setQuery] = useState("");
@@ -53,15 +54,21 @@ export default function Vertex() {
 
   async function addKey(event) {
     event.preventDefault();
-    if (await update(() => api.post(path, { key: key.trim(), project_id: projectId.trim() }))) {
+    const payload = { key: key.trim(), project_id: projectId.trim() };
+    if (proxyUrl.trim()) payload.proxy_url = proxyUrl.trim();
+    if (await update(() => api.post(path, payload))) {
       setKey("");
       setProjectId("");
+      setProxyUrl("");
     }
   }
 
-  async function saveProject(event, id) {
+  async function saveKey(event, id) {
     event.preventDefault();
-    if (await update(() => api.patch(`${path}/${id}`, { project_id: editing.projectId.trim() }))) {
+    const payload = { project_id: editing.projectId.trim() };
+    if (editing.clearProxy) payload.proxy_url = "";
+    else if (editing.proxyUrl.trim()) payload.proxy_url = editing.proxyUrl.trim();
+    if (await update(() => api.patch(`${path}/${id}`, payload))) {
       setEditing(null);
     }
   }
@@ -112,6 +119,13 @@ export default function Vertex() {
                 value={projectId} onChange={(event) => setProjectId(event.target.value)} required
               />
             </label>
+            <label className="grid min-w-[10rem] flex-1 gap-2 font-medium">
+              专属代理
+              <input
+                className="input" type="password" autoComplete="off" placeholder="留空使用全局代理"
+                value={proxyUrl} onChange={(event) => setProxyUrl(event.target.value)}
+              />
+            </label>
             <button type="submit" className="btn btn-primary" disabled={busy || !data || !key.trim() || !projectId.trim()}>
               <Plus size={16} /> 添加 Key
             </button>
@@ -131,25 +145,41 @@ export default function Vertex() {
               placeholder="搜索项目 ID 或 Key 末四位" value={query}
               onChange={event => { setQuery(event.target.value); setKeyPage(1); }} />}
             <ul id="vertex-key-list" hidden={!keysOpen} className="divide-y divide-dark-700">
-              {keysOpen && matches.slice((page - 1) * 25, page * 25).map(({ id, suffix, project_id }) => (
+              {keysOpen && matches.slice((page - 1) * 25, page * 25).map(({ id, suffix, project_id, has_proxy }) => (
                 <li key={id} className="flex flex-wrap items-center gap-2 py-2">
                   <code>•••• {suffix}</code>
                   {editing?.id === id ? (
-                    <form onSubmit={(event) => saveProject(event, id)} className="flex flex-1 flex-wrap items-center gap-2">
+                    <form onSubmit={(event) => saveKey(event, id)} className="flex flex-1 flex-wrap items-center gap-2">
                       <input
                         className="input min-w-[10rem] flex-1" aria-label={`Key ${suffix} 的 Project ID`}
                         value={editing.projectId} maxLength={30} required
-                        onChange={(event) => setEditing({ id, projectId: event.target.value })}
+                        onChange={(event) => setEditing({ ...editing, projectId: event.target.value })}
                       />
+                      <input
+                        className="input min-w-[10rem] flex-1" type="password" autoComplete="off"
+                        aria-label={`Key ${suffix} 的专属代理`}
+                        placeholder={has_proxy ? "留空保留现有代理" : "留空使用全局代理"}
+                        disabled={editing.clearProxy} value={editing.proxyUrl}
+                        onChange={(event) => setEditing({ ...editing, proxyUrl: event.target.value })}
+                      />
+                      {has_proxy && (
+                        <label className="flex items-center gap-2">
+                          <input type="checkbox" checked={editing.clearProxy}
+                            onChange={(event) => setEditing({ ...editing, clearProxy: event.target.checked })} />
+                          移除专属代理
+                        </label>
+                      )}
                       <button type="submit" className="btn btn-primary" disabled={busy || !editing.projectId.trim()}>保存</button>
                       <button type="button" className="btn btn-secondary" disabled={busy} onClick={() => setEditing(null)}>取消</button>
                     </form>
                   ) : (
                     <button
                       type="button" className="btn btn-secondary" disabled={busy}
-                      title="编辑 Project ID" onClick={() => setEditing({ id, projectId: project_id })}
+                      title="编辑 Project ID 和代理"
+                      onClick={() => setEditing({ id, projectId: project_id, proxyUrl: "", clearProxy: false })}
                     >
                       {project_id || "补填 Project ID"}
+                      {has_proxy && <span className="text-gray-400"> · 专属代理</span>}
                     </button>
                   )}
                   <button

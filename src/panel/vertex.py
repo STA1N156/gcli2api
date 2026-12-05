@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, SecretStr, StrictBool
 
 from config import reload_config
+from src.agy_transport import normalize_proxy_url
 from src.api.vertex import (
     KEY_PREFIX,
     SAFETY_CATEGORIES,
@@ -24,6 +25,7 @@ router = APIRouter(prefix="/vertex", dependencies=[Depends(verify_panel_token)])
 
 class ProjectInput(BaseModel):
     project_id: str
+    proxy_url: SecretStr | None = None
 
 
 class KeyInput(ProjectInput):
@@ -34,7 +36,12 @@ class KeyInput(ProjectInput):
 async def list_keys():
     return {
         "keys": [
-            {"id": key_id, "suffix": entry["key"][-4:], "project_id": entry.get("project_id", "")}
+            {
+                "id": key_id,
+                "suffix": entry["key"][-4:],
+                "project_id": entry.get("project_id", ""),
+                "has_proxy": bool(entry.get("proxy_url")),
+            }
             for key_id, entry in (await get_keys()).items()
         ],
         "models": await model_ids(),
@@ -54,12 +61,24 @@ async def save_safety_settings(filters: dict[str, StrictBool]):
     return {"safety_filters": settings}
 
 
-async def _save_key(key_id: str, key: str, project_id: str):
-    project_id = project_id.strip()
+async def _save_key(key_id: str, key: str, request: ProjectInput):
+    project_id = request.project_id.strip()
     if not re.fullmatch(r"(?:[a-z][a-z0-9-]{4,28}[a-z0-9]|[0-9]{6,20})", project_id):
         raise HTTPException(400, "请输入有效的 Google Cloud Project ID 或项目编号")
+    if request.proxy_url is None:
+        proxy_url = (await get_keys()).get(key_id, {}).get("proxy_url", "")
+    else:
+        try:
+            proxy_url = normalize_proxy_url(request.proxy_url.get_secret_value())
+            if proxy_url == "direct":
+                raise ValueError("留空使用全局代理，或填写专属代理地址")
+        except ValueError as exc:
+            raise HTTPException(400, detail=str(exc)) from None
+    entry = {"key": key, "project_id": project_id}
+    if proxy_url:
+        entry["proxy_url"] = proxy_url
     storage = await get_storage_adapter()
-    if not await storage.set_config(KEY_PREFIX + key_id, {"key": key, "project_id": project_id}):
+    if not await storage.set_config(KEY_PREFIX + key_id, entry):
         raise HTTPException(500, "无法保存 Vertex API Key")
     await reload_config()
     return await list_keys()
@@ -71,7 +90,7 @@ async def add_key(request: KeyInput):
     if not re.fullmatch(r"[A-Za-z0-9._-]{16,256}", key):
         raise HTTPException(400, "请输入有效格式的 Vertex API Key")
     key_id = hashlib.sha256(key.encode()).hexdigest()
-    return await _save_key(key_id, key, request.project_id)
+    return await _save_key(key_id, key, request)
 
 
 @router.patch("/keys/{key_id}")
@@ -80,7 +99,7 @@ async def set_project(key_id: str, request: ProjectInput):
     entry = (await get_keys()).get(key_id)
     if entry is None:
         raise HTTPException(404, "Vertex API Key 不存在")
-    return await _save_key(key_id, entry["key"], request.project_id)
+    return await _save_key(key_id, entry["key"], request)
 
 
 @router.delete("/keys/{key_id}")

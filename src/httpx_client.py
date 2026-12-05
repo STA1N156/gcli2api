@@ -57,9 +57,10 @@ class HttpxClientManager:
             ),
         )
 
-        current_proxy_config = await get_proxy_config()
-        if current_proxy_config and "proxy" not in client_kwargs:
-            client_kwargs["proxy"] = current_proxy_config
+        if "proxy" not in client_kwargs:
+            current_proxy_config = await get_proxy_config()
+            if current_proxy_config:
+                client_kwargs["proxy"] = current_proxy_config
 
         return client_kwargs
 

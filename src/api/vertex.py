@@ -16,6 +16,7 @@ from config import (
     get_config_value,
     get_credential_retry_interval,
     get_empty_output_error_enabled,
+    get_proxy_config,
     get_return_thoughts_to_frontend,
     get_vertex_max_retry_credentials,
     get_vertex_retries_per_key,
@@ -389,116 +390,120 @@ async def _request(body: dict, streaming: bool, native: bool = False, *, collect
     remaining_keys = iter(attempt_keys)
     entry = next(remaining_keys)
     retries = 0
-    async with http_client.get_client(
-        timeout=httpx.Timeout(GENERATION_TIMEOUT_SECONDS, connect=10, pool=10),
-        use_native_transport=False, http2=True,
-    ) as client:
-        while entry is not None:
-            key = entry["key"]
-            endpoint = GLOBAL_ENDPOINT.format(project_id=entry["project_id"])
-            try:
-                async with client.stream(
+    global_proxy = await get_proxy_config()
+    timeout = httpx.Timeout(GENERATION_TIMEOUT_SECONDS, connect=10, pool=10)
+    while entry is not None:
+        key = entry["key"]
+        endpoint = GLOBAL_ENDPOINT.format(project_id=entry["project_id"])
+        try:
+            async with (
+                http_client.get_client(
+                    timeout=timeout, use_native_transport=False, http2=True,
+                    proxy=entry.get("proxy_url") or global_proxy, trust_env=False,
+                ) as client,
+                client.stream(
                     "POST", f"{endpoint}/{model}:{method}", json=payload, headers={"x-goog-api-key": key},
                     params={"alt": "sse"} if streaming else None,
-                ) as response:
-                    if not response.is_success:
-                        status = response.status_code
-                        retry_after = response.headers.get("Retry-After")
-                        headers = {"Retry-After": retry_after} if retry_after else None
-                        await response.aread()
-                        retry_key = status in (401, 403, 404, 429)
-                        try:
-                            error = response.json()["error"]
-                            message = str(error["message"]).replace(key, "[redacted]")
-                            if status == 400:
-                                retry_key = any(
-                                    item.get("reason") in ("API_KEY_INVALID", "API_KEY_EXPIRED")
-                                    for item in error.get("details", []) if isinstance(item, dict)
-                                )
-                        except (ValueError, TypeError, KeyError, IndexError):
-                            message = f"Vertex Express returned HTTP {status}"
-                        result = _error(status, message, headers)
-                    elif not streaming:
-                        await response.aread()
-                        result = JSONResponse(response.json())
-                        break
-                    else:
-                        processor = _ReplyParts(unwrap_reply, native and caller_streams_tools) if stream_reply else None
-                        has_output = not check_empty
-                        initial_events = []
-                        usage_metadata = {}
-                        async for line in response.aiter_lines():
-                            if not line.startswith("data:"):
-                                continue
-                            raw = line[5:].strip()
-                            if raw == "[DONE]":
-                                break
-                            if not raw:
-                                continue
-                            if processor:
-                                data = json.loads(raw)
-                                if not isinstance(data, dict):
-                                    raise ValueError("Invalid Vertex Express stream event")
-                                if "error" in data:
-                                    yield _error(502, "Vertex Express returned a stream error")
-                                    return
-                                if isinstance(data.get("usageMetadata"), dict):
-                                    usage_metadata.update(data["usageMetadata"])
-                                if not has_output:
-                                    reason = (data.get("promptFeedback") or {}).get("blockReason")
-                                    if reason and reason != "BLOCK_REASON_UNSPECIFIED":
-                                        log.warning(f"[VERTEX] {model} 返回 promptFeedback.blockReason={reason}")
-                                        message = f"Google Vertex 未返回候选回复（{reason}）"
-                                        if reason == "PROHIBITED_CONTENT":
-                                            message = "Google Vertex 因涉及儿童性虐待内容 / 涉未成年人色情与剥削材料（CSAM）未返回回复"
-                                        yield _error(400, message)
-                                        return
-                                data = processor.convert(data)
-                                if data is None:
-                                    continue
-                                raw = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
-                            event = f"data: {raw}\n\n".encode()
+                ) as response,
+            ):
+                if not response.is_success:
+                    status = response.status_code
+                    retry_after = response.headers.get("Retry-After")
+                    headers = {"Retry-After": retry_after} if retry_after else None
+                    await response.aread()
+                    retry_key = status in (401, 403, 404, 429)
+                    try:
+                        error = response.json()["error"]
+                        message = str(error["message"]).replace(key, "[redacted]")
+                        if status == 400:
+                            retry_key = any(
+                                item.get("reason") in ("API_KEY_INVALID", "API_KEY_EXPIRED")
+                                for item in error.get("details", []) if isinstance(item, dict)
+                            )
+                    except (ValueError, TypeError, KeyError, IndexError):
+                        message = f"Vertex Express returned HTTP {status}"
+                    result = _error(status, message, headers)
+                elif not streaming:
+                    await response.aread()
+                    result = JSONResponse(response.json())
+                    break
+                else:
+                    processor = _ReplyParts(unwrap_reply, native and caller_streams_tools) if stream_reply else None
+                    has_output = not check_empty
+                    initial_events = []
+                    usage_metadata = {}
+                    async for line in response.aiter_lines():
+                        if not line.startswith("data:"):
+                            continue
+                        raw = line[5:].strip()
+                        if raw == "[DONE]":
+                            break
+                        if not raw:
+                            continue
+                        if processor:
+                            data = json.loads(raw)
+                            if not isinstance(data, dict):
+                                raise ValueError("Invalid Vertex Express stream event")
+                            if "error" in data:
+                                yield _error(502, "Vertex Express returned a stream error")
+                                return
+                            if isinstance(data.get("usageMetadata"), dict):
+                                usage_metadata.update(data["usageMetadata"])
                             if not has_output:
-                                initial_events.append(event)
-                                if not has_visible_model_output_payload(data, include_thought=not collecting):
-                                    continue
-                                has_output = True
-                                for buffered in initial_events:
-                                    yield buffered
-                                initial_events.clear()
-                            else:
-                                yield event
-                        if processor and processor.pending:
+                                reason = (data.get("promptFeedback") or {}).get("blockReason")
+                                if reason and reason != "BLOCK_REASON_UNSPECIFIED":
+                                    log.warning(f"[VERTEX] {model} 返回 promptFeedback.blockReason={reason}")
+                                    message = f"Google Vertex 未返回候选回复（{reason}）"
+                                    if reason == "PROHIBITED_CONTENT":
+                                        message = "Google Vertex 因涉及儿童性虐待内容 / 涉未成年人色情与剥削材料（CSAM）未返回回复"
+                                    yield _error(400, message)
+                                    return
+                            data = processor.convert(data)
+                            if data is None:
+                                continue
+                            raw = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+                        event = f"data: {raw}\n\n".encode()
+                        if not has_output:
+                            initial_events.append(event)
+                            if not has_visible_model_output_payload(data, include_thought=not collecting):
+                                continue
+                            has_output = True
                             for buffered in initial_events:
                                 yield buffered
-                            unfinished = processor.pending_replies | processor.pending_tools.keys()
-                            unfinished -= processor.finished_candidates
-                            if unfinished:
-                                final = {"candidates": [
-                                    {"index": index, "finishReason": "STOP"} for index in sorted(unfinished)
-                                ]}
-                                if usage_metadata:
-                                    final["usageMetadata"] = usage_metadata
-                                yield f"data: {json.dumps(final)}\n\n".encode()
-                        elif not has_output:
-                            log.warning(f"[VERTEX] {model} 流结束时没有返回可用内容")
-                            yield build_empty_model_output_response()
-                            return
-                        yield b"data: [DONE]\n\n"
+                            initial_events.clear()
+                        else:
+                            yield event
+                    if processor and processor.pending:
+                        for buffered in initial_events:
+                            yield buffered
+                        unfinished = processor.pending_replies | processor.pending_tools.keys()
+                        unfinished -= processor.finished_candidates
+                        if unfinished:
+                            final = {"candidates": [
+                                {"index": index, "finishReason": "STOP"} for index in sorted(unfinished)
+                            ]}
+                            if usage_metadata:
+                                final["usageMetadata"] = usage_metadata
+                            yield f"data: {json.dumps(final)}\n\n".encode()
+                    elif not has_output:
+                        log.warning(f"[VERTEX] {model} 流结束时没有返回可用内容")
+                        yield build_empty_model_output_response()
                         return
-            except (httpx.HTTPError, ValueError):
-                result = _error(502, "Vertex Express connection or response error")
-                break
+                    yield b"data: [DONE]\n\n"
+                    return
+        except (httpx.HTTPError, ValueError):
+            result = _error(502, "Vertex Express connection or response error")
+            break
 
-            if not retry_key:
-                break
-            if status == 429 and retries < retries_per_key:
-                retries += 1
-            else:
-                entry = next(remaining_keys, None)
-                retries = 0
-            if entry is not None and retry_interval > 0:
-                await asyncio.sleep(retry_interval)
+        if not retry_key:
+            break
+        if status == 429 and retries < retries_per_key:
+            retries += 1
+        else:
+            entry = next(remaining_keys, None)
+            retries = 0
+        if entry is not None and retry_interval > 0:
+            await asyncio.sleep(retry_interval)
     yield result
 
 
