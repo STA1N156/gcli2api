@@ -349,7 +349,7 @@ class _ReplyParts:
             if parts or candidate.get("finishReason"):
                 candidates.append({**candidate, "content": {**content, "parts": parts}})
 
-        if not candidates and not any(value for key, value in data.items() if key != "candidates"):
+        if not candidates and not data.get("usageMetadata") and not data.get("promptFeedback"):
             return None
         return {**data, "candidates": candidates}
 
@@ -360,7 +360,7 @@ def _error(status: int, message: str, headers=None) -> JSONResponse:
     return JSONResponse({"error": {"code": status, "message": message}}, status, headers=headers)
 
 
-async def _request(body: dict, native: bool = False, *, collecting: bool = False):
+async def _request(body: dict, streaming: bool, native: bool = False):
     alias = body["model"]
     model, default_level = _model_and_level(alias)
     if model not in MODELS:
@@ -372,7 +372,8 @@ async def _request(body: dict, native: bool = False, *, collecting: bool = False
         return
 
     stream_reply = alias.startswith(STREAM_REPLY_PREFIX)
-    check_empty = stream_reply and await get_empty_output_error_enabled()
+    check_empty = streaming and stream_reply and await get_empty_output_error_enabled()
+    method = "streamGenerateContent" if streaming else "generateContent"
     payload, unwrap_reply, caller_streams_tools = _payload(
         body["request"], stream_reply, model, default_level, await get_return_thoughts_to_frontend(),
     )
@@ -394,8 +395,8 @@ async def _request(body: dict, native: bool = False, *, collecting: bool = False
             endpoint = GLOBAL_ENDPOINT.format(project_id=entry["project_id"])
             try:
                 async with client.stream(
-                    "POST", f"{endpoint}/{model}:streamGenerateContent", json=payload,
-                    headers={"x-goog-api-key": key}, params={"alt": "sse"},
+                    "POST", f"{endpoint}/{model}:{method}", json=payload, headers={"x-goog-api-key": key},
+                    params={"alt": "sse"} if streaming else None,
                 ) as response:
                     if not response.is_success:
                         status = response.status_code
@@ -414,11 +415,12 @@ async def _request(body: dict, native: bool = False, *, collecting: bool = False
                         except (ValueError, TypeError, KeyError, IndexError):
                             message = f"Vertex Express returned HTTP {status}"
                         result = _error(status, message, headers)
+                    elif not streaming:
+                        await response.aread()
+                        result = JSONResponse(response.json())
+                        break
                     else:
-                        processor = (
-                            _ReplyParts(unwrap_reply, native and caller_streams_tools)
-                            if stream_reply or collecting else None
-                        )
+                        processor = _ReplyParts(unwrap_reply, native and caller_streams_tools) if stream_reply else None
                         has_output = not check_empty
                         initial_events = []
                         async for line in response.aiter_lines():
@@ -452,7 +454,7 @@ async def _request(body: dict, native: bool = False, *, collecting: bool = False
                             event = f"data: {raw}\n\n".encode()
                             if not has_output:
                                 initial_events.append(event)
-                                if not has_visible_model_output_payload(data, include_thought=not collecting):
+                                if not has_visible_model_output_payload(data, include_thought=True):
                                     continue
                                 has_output = True
                                 for buffered in initial_events:
@@ -486,10 +488,12 @@ async def _request(body: dict, native: bool = False, *, collecting: bool = False
 
 
 def stream_request(body: dict, native: bool = False):
-    return _request(body, native=native)
+    return _request(body, streaming=True, native=native)
 
 
 async def non_stream_request(body: dict):
-    async with aclosing(_request(body, collecting=True)) as stream:
-        # The Vertex stream checks empty output before returning completed responses.
-        return await collect_streaming_response(stream, check_empty_output=False)
+    if body["model"].startswith(STREAM_REPLY_PREFIX):
+        async with aclosing(stream_request(body)) as stream:
+            return await collect_streaming_response(stream)
+    async with aclosing(_request(body, streaming=False)) as result:
+        return await anext(result)
