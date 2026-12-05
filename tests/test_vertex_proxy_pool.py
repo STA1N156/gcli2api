@@ -1,0 +1,133 @@
+import asyncio
+import contextlib
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+import httpx
+
+from src.vertex_proxy_pool import VertexProxyPool, parse_proxies
+
+
+class ProxyPoolTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.pool = VertexProxyPool(str(Path(self.directory.name) / "pool.sqlite3"))
+        await self.pool.start()
+        self.pool._task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await self.pool._task
+        self.pool._task = None
+        await self.pool.import_proxies("one.test:8001:user:pass\ntwo.test:8002:user:pass\nthree.test:8003:user:pass")
+        await self.pool.configure(True)
+
+    async def asyncTearDown(self):
+        await self.pool.stop()
+        self.directory.cleanup()
+
+    def test_import_encoding_deduplication_and_safe_errors(self):
+        urls = parse_proxies("server.test:80:user:p@ss:word\nserver.test:80:user:p@ss:word")
+        self.assertEqual(urls, ["http://user:p%40ss%3Aword@server.test:80"])
+        with self.assertRaisesRegex(ValueError, "第 1 行代理格式不正确") as error:
+            parse_proxies("http://secret:password@server.test:99999")
+        self.assertNotIn("password", str(error.exception))
+
+    async def test_workers_share_order_skip_bad_and_wrap(self):
+        worker = VertexProxyPool(self.pool.path)
+        worker._probe = self.pool._probe = AsyncMock(side_effect=lambda url: ("two.test" not in url, 20, ""))
+        claims = await asyncio.gather(self.pool._claim(), worker._claim())
+        self.assertEqual(sum(claims), 1)
+        leader = self.pool if claims[0] else worker
+        await leader._rotate()
+        self.assertEqual((await self.pool.status())["current_index"], 1)
+        await self.pool.rotate()
+        self.assertTrue(await worker._claim())
+        await worker._rotate()
+        status = await self.pool.status()
+        self.assertEqual(status["current_index"], 3)
+        self.assertEqual(status["counts"], {"healthy": 2, "failed": 1})
+        self.assertNotIn("password", str(status))
+        self.assertNotIn("url", status["items"][0])
+        await self.pool.rotate()
+        self.assertTrue(await self.pool._claim())
+        await self.pool._rotate()
+        self.assertEqual((await worker.status())["current_index"], 1)
+
+    async def test_preflight_keeps_current_until_deadline_and_all_bad_keeps_current(self):
+        self.pool._probe = AsyncMock(return_value=(True, 10, ""))
+        self.assertTrue(await self.pool._claim())
+        await self.pool._rotate()
+        await self.pool._db(lambda db: db.execute("UPDATE pool SET next_at=?", (time.time() + .15,)))
+        self.assertTrue(await self.pool._claim())
+        rotation = asyncio.create_task(self.pool._rotate())
+        await asyncio.sleep(.04)
+        self.assertEqual((await self.pool.status())["current_index"], 1)
+        await rotation
+        self.assertEqual((await self.pool.status())["current_index"], 2)
+        self.pool._probe = AsyncMock(return_value=(False, None, "连接超时"))
+        await self.pool.rotate()
+        self.assertTrue(await self.pool._claim())
+        await self.pool._rotate()
+        status = await self.pool.status()
+        self.assertEqual(status["current_index"], 2)
+        self.assertGreater(status["retry_at"], time.time())
+
+    async def test_replace_revokes_old_probe_and_hides_credentials(self):
+        self.assertTrue(await self.pool._claim())
+        self.assertEqual(await self.pool.import_proxies("new.test:9000:user:secret", replace=True), 1)
+        self.pool._probe = AsyncMock(return_value=(True, 1, ""))
+        await self.pool._rotate()
+        self.pool._probe.assert_not_awaited()
+        status = await self.pool.status()
+        self.assertEqual(status["total"], 1)
+        self.assertEqual(status["items"][0]["id"], 1)
+        self.assertNotIn("secret", str(status))
+
+    async def test_interval_change_keeps_current_and_adjusts_deadline(self):
+        self.pool._probe = AsyncMock(return_value=(True, 10, ""))
+        self.assertTrue(await self.pool._claim())
+        await self.pool._rotate()
+        original = await self.pool.status()
+        await self.pool.configure(interval_seconds=60)
+        updated = await self.pool.status()
+        self.assertEqual(updated["interval_seconds"], 60)
+        self.assertTrue(updated["enabled"])
+        self.assertEqual(updated["current_index"], original["current_index"])
+        self.assertAlmostEqual(updated["next_at"], original["next_at"] - 120)
+
+    async def test_stream_survives_switch_and_old_connections_drain(self):
+        class Stream(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield b"first"
+                yield b"second"
+
+        old_url = "http://one.test:8001"
+        old = httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(200, stream=Stream())))
+        self.pool.state = {"enabled": True, "current_url": old_url}
+        self.pool._clients[old_url] = [old, 0]
+        # The normal request path must not wait for the client-creation lock or SQL.
+        async with self.pool._client_lock:
+            async with asyncio.timeout(.2), self.pool.get_client(None, 30) as client:
+                self.assertIs(client, old)
+        async with self.pool.get_client(None, 30) as client:
+            async with client.stream("POST", "https://aiplatform.googleapis.com/") as response:
+                chunks = response.aiter_bytes()
+                self.assertEqual(await anext(chunks), b"first")
+                self.pool.state = {"enabled": True, "current_url": "http://new.test:9000"}
+                await self.pool._retire_clients()
+                self.assertFalse(old.is_closed)
+                with patch("src.vertex_proxy_pool.http_client.get_client_kwargs", new=AsyncMock(return_value={
+                    "transport": httpx.MockTransport(lambda request: httpx.Response(200, text="new")),
+                })):
+                    async with self.pool.get_client(None, 30) as new:
+                        self.assertEqual((await new.get("https://aiplatform.googleapis.com/")).text, "new")
+                        self.assertIsNot(new, old)
+                self.assertEqual(await anext(chunks), b"second")
+        self.assertTrue(old.is_closed)
+        self.assertNotIn(old_url, self.pool._clients)
+
+
+if __name__ == "__main__":
+    unittest.main()

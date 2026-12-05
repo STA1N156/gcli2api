@@ -32,7 +32,8 @@ from src.converter.anti_truncation import (
     latest_user_text_parts,
 )
 from src.converter.antigravity_fix import ensure_user_ending
-from src.httpx_client import GENERATION_TIMEOUT_SECONDS, http_client
+from src.httpx_client import GENERATION_TIMEOUT_SECONDS
+from src.vertex_proxy_pool import PoolUnavailable, vertex_proxy_pool
 from src.model_support import canonical_thinking_config, compatible_thinking_level
 
 
@@ -397,10 +398,7 @@ async def _request(body: dict, streaming: bool, native: bool = False, *, collect
         endpoint = GLOBAL_ENDPOINT.format(project_id=entry["project_id"])
         try:
             async with (
-                http_client.get_client(
-                    timeout=timeout, use_native_transport=False, http2=True,
-                    proxy=entry.get("proxy_url") or global_proxy, trust_env=False,
-                ) as client,
+                vertex_proxy_pool.get_client(entry.get("proxy_url") or global_proxy, timeout) as client,
                 client.stream(
                     "POST", f"{endpoint}/{model}:{method}", json=payload, headers={"x-goog-api-key": key},
                     params={"alt": "sse"} if streaming else None,
@@ -491,6 +489,9 @@ async def _request(body: dict, streaming: bool, native: bool = False, *, collect
                         return
                     yield b"data: [DONE]\n\n"
                     return
+        except PoolUnavailable as exc:
+            result = _error(503, str(exc))
+            break
         except (httpx.HTTPError, ValueError):
             result = _error(502, "Vertex Express connection or response error")
             break

@@ -4,7 +4,7 @@ Panel模块 - 整合所有控制面板路由
 
 from fastapi import APIRouter
 
-from . import auth, creds, config_routes, logs, version, root, vertex
+from . import auth, creds, config_routes, logs, version, root, vertex, vertex_proxy_pool
 
 
 def create_router() -> APIRouter:
@@ -19,6 +19,7 @@ def create_router() -> APIRouter:
     router.include_router(logs.router)
     router.include_router(version.router)
     router.include_router(vertex.router)
+    router.include_router(vertex_proxy_pool.router)
 
     return router
 

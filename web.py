@@ -111,6 +111,9 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         log.error(f"保活服务启动失败: {e}")
 
+    from src.vertex_proxy_pool import vertex_proxy_pool
+    await vertex_proxy_pool.start()
+
     global _memory_trim_task
     _memory_trim_task = asyncio.create_task(
         _memory_trim_loop(), name="memory_trim"
@@ -124,6 +127,7 @@ async def lifespan(app: FastAPI):
 
     # 清理资源
     log.info("开始关闭 GCLI2API 主服务")
+    await vertex_proxy_pool.stop()
 
     # 停止保活服务
     try:

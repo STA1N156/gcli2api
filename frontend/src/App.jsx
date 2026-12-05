@@ -7,6 +7,7 @@ import {
   Loader2,
   LogOut,
   Menu,
+  Network,
   Plus,
   Settings2,
   Sparkles,
@@ -24,6 +25,7 @@ const Config = lazy(() => import("./pages/Config"));
 const About = lazy(() => import("./pages/About"));
 const RuntimeLogs = lazy(() => import("./pages/RuntimeLogs"));
 const Vertex = lazy(() => import("./pages/Vertex"));
+const VertexProxyPool = lazy(() => import("./pages/VertexProxyPool"));
 const preview = import.meta.env.VITE_PANEL_PREVIEW === "1";
 const tabs = [
   {
@@ -40,6 +42,7 @@ const tabs = [
 ];
 const vertexTabs = [
   { id: "vertex", label: "Vertex Key 管理", icon: KeyRound, component: Vertex },
+  { id: "proxy-pool", label: "代理池", icon: Network, component: VertexProxyPool },
   ...tabs.filter((tab) => ["logs", "config", "about"].includes(tab.id)),
 ];
 
