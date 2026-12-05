@@ -279,7 +279,7 @@ class VertexProxyPool:
     @contextlib.asynccontextmanager
     async def get_client(self, fallback_proxy, timeout):
         state = self.state
-        if not state["enabled"]:
+        if not state["enabled"] or (not state["current_url"] and fallback_proxy):
             async with http_client.get_client(timeout=timeout, use_native_transport=False, http2=True,
                                               proxy=fallback_proxy, trust_env=False) as client:
                 yield client

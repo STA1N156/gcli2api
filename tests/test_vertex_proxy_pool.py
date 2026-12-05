@@ -128,6 +128,14 @@ class ProxyPoolTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(old.is_closed)
         self.assertNotIn(old_url, self.pool._clients)
 
+    async def test_first_enable_keeps_existing_proxy_until_pool_ready(self):
+        self.pool.state = {"enabled": True, "current_url": ""}
+        existing = object()
+        with patch("src.vertex_proxy_pool.http_client._get_or_create_client", new=AsyncMock(return_value=existing)) as create:
+            async with self.pool.get_client("http://existing.test:8000", 30) as client:
+                self.assertIs(client, existing)
+            self.assertEqual(create.call_args.kwargs["proxy"], "http://existing.test:8000")
+
 
 if __name__ == "__main__":
     unittest.main()
