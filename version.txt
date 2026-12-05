@@ -1,4 +1,4 @@
-full_hash=35b97fd622ee1cb6aa9d0e954d01675eecb1e1af
-short_hash=35b97fd
-message=fix(vertex): return partial tool replies and usage on stream end
-date=2026-12-05 08:46:16 +0800
+full_hash=d5e5240ad3b4f00f13f8e10b8eeb24cc91efd960
+short_hash=d5e5240
+message=feat(vertex): support proxies per API key
+date=2026-12-05 12:43:13 +0800
