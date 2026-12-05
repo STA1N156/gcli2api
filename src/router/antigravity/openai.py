@@ -226,6 +226,7 @@ async def chat_completions(
                             response_model,
                             response_id,
                             model_state=model_state,
+                            forward_usage_only=use_vertex,
                         )
 
                         if openai_chunk_str:

@@ -1668,6 +1668,8 @@ def convert_gemini_to_openai_stream(
     response_id: str,
     status_code: int = 200,
     model_state: Optional[Dict[str, Any]] = None,
+    *,
+    forward_usage_only: bool = False,
 ) -> Optional[str]:
     """
     将 Gemini 格式流式响应块转换为 OpenAI SSE 格式流式响应
@@ -1828,7 +1830,12 @@ def convert_gemini_to_openai_stream(
         })
 
     # 转换 usageMetadata (只在流结束时存在)
-    usage = _convert_usage_metadata(gemini_response.get("usageMetadata"))
+    usage_metadata = gemini_response.get("usageMetadata")
+    if forward_usage_only and usage_metadata and model_state is not None:
+        accumulated = model_state.setdefault("usage_metadata", {})
+        accumulated.update(usage_metadata)
+        usage_metadata = accumulated
+    usage = _convert_usage_metadata(usage_metadata)
 
     # 构建 OpenAI 流式响应
     response_data = {
@@ -1839,11 +1846,16 @@ def convert_gemini_to_openai_stream(
         "choices": choices,
     }
 
-    # 只在有 usage 数据且有 finish_reason 时添加 usage
+    # Vertex can report its final usage in a separate frame.
     if usage:
         has_finish_reason = any(choice.get("finish_reason") for choice in choices)
-        if has_finish_reason:
-            response_data["usage"] = usage
+        if has_finish_reason or (forward_usage_only and not choices):
+            if forward_usage_only and model_state is not None:
+                if model_state.get("last_usage") != usage:
+                    response_data["usage"] = usage
+                    model_state["last_usage"] = usage
+            else:
+                response_data["usage"] = usage
 
     # 转换为 SSE 格式: "data: {json}\n\n"
     return f"data: {json.dumps(response_data)}\n\n"

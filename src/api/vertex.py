@@ -296,6 +296,7 @@ class _ReplyParts:
         self.pending_replies = set()
         self.pending_tools = {}
         self.emitted = {}
+        self.finished_candidates = set()
 
     @property
     def pending(self) -> bool:
@@ -305,6 +306,8 @@ class _ReplyParts:
         candidates = []
         for position, candidate in enumerate(data.get("candidates") or []):
             index = candidate.get("index", position)
+            if candidate.get("finishReason"):
+                self.finished_candidates.add(index)
             content = candidate.get("content") or {}
             parts = []
             for part in content.get("parts") or []:
@@ -360,7 +363,7 @@ def _error(status: int, message: str, headers=None) -> JSONResponse:
     return JSONResponse({"error": {"code": status, "message": message}}, status, headers=headers)
 
 
-async def _request(body: dict, streaming: bool, native: bool = False):
+async def _request(body: dict, streaming: bool, native: bool = False, *, collecting: bool = False):
     alias = body["model"]
     model, default_level = _model_and_level(alias)
     if model not in MODELS:
@@ -423,6 +426,7 @@ async def _request(body: dict, streaming: bool, native: bool = False):
                         processor = _ReplyParts(unwrap_reply, native and caller_streams_tools) if stream_reply else None
                         has_output = not check_empty
                         initial_events = []
+                        usage_metadata = {}
                         async for line in response.aiter_lines():
                             if not line.startswith("data:"):
                                 continue
@@ -438,6 +442,8 @@ async def _request(body: dict, streaming: bool, native: bool = False):
                                 if "error" in data:
                                     yield _error(502, "Vertex Express returned a stream error")
                                     return
+                                if isinstance(data.get("usageMetadata"), dict):
+                                    usage_metadata.update(data["usageMetadata"])
                                 if not has_output:
                                     reason = (data.get("promptFeedback") or {}).get("blockReason")
                                     if reason and reason != "BLOCK_REASON_UNSPECIFIED":
@@ -454,7 +460,7 @@ async def _request(body: dict, streaming: bool, native: bool = False):
                             event = f"data: {raw}\n\n".encode()
                             if not has_output:
                                 initial_events.append(event)
-                                if not has_visible_model_output_payload(data, include_thought=True):
+                                if not has_visible_model_output_payload(data, include_thought=not collecting):
                                     continue
                                 has_output = True
                                 for buffered in initial_events:
@@ -463,9 +469,18 @@ async def _request(body: dict, streaming: bool, native: bool = False):
                             else:
                                 yield event
                         if processor and processor.pending:
-                            yield _error(502, "Vertex Express ended before completing a tool call")
-                            return
-                        if not has_output:
+                            for buffered in initial_events:
+                                yield buffered
+                            unfinished = processor.pending_replies | processor.pending_tools.keys()
+                            unfinished -= processor.finished_candidates
+                            if unfinished:
+                                final = {"candidates": [
+                                    {"index": index, "finishReason": "STOP"} for index in sorted(unfinished)
+                                ]}
+                                if usage_metadata:
+                                    final["usageMetadata"] = usage_metadata
+                                yield f"data: {json.dumps(final)}\n\n".encode()
+                        elif not has_output:
                             log.warning(f"[VERTEX] {model} 流结束时没有返回可用内容")
                             yield build_empty_model_output_response()
                             return
@@ -493,7 +508,8 @@ def stream_request(body: dict, native: bool = False):
 
 async def non_stream_request(body: dict):
     if body["model"].startswith(STREAM_REPLY_PREFIX):
-        async with aclosing(stream_request(body)) as stream:
-            return await collect_streaming_response(stream)
+        async with aclosing(_request(body, streaming=True, collecting=True)) as stream:
+            # Vertex has already handled empty output and incomplete tool calls.
+            return await collect_streaming_response(stream, check_empty_output=False)
     async with aclosing(_request(body, streaming=False)) as result:
         return await anext(result)
