@@ -190,18 +190,15 @@ def _payload(
         "streamFunctionCallArguments", caller_mode.get("stream_function_call_arguments", False),
     )
     original = {"request": payload}
-    wrapped = apply_anti_truncation(original, latest_user_only=True)
+    wrapped = apply_anti_truncation(original)
     injected = wrapped is not original
     request = wrapped["request"]
     if injected:
         function_config = request["toolConfig"]["functionCallingConfig"]
         function_config.pop("stream_function_call_arguments", None)
         function_config["streamFunctionCallArguments"] = True
-        if payload.get("tools"):
-            function_config["mode"] = caller_mode.get("mode") or "AUTO"
-            function_config.pop("allowedFunctionNames", None)
 
-    parts = latest_user_text_parts(request, latest_user_only=True)
+    parts = latest_user_text_parts(request)
     if parts and not has_current_input_tool_result(request):
         wrap_user_input_in_tool(wrapped, parts)
         request = wrapped["request"]
