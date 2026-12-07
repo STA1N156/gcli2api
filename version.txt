@@ -1,4 +1,4 @@
-full_hash=5ac183321f517c47e47892922181679a92fbe04c
-short_hash=5ac1833
-message=fix(anti-truncation): inject reply tool regardless of client tool choice
-date=2026-12-07 21:11:42 +0800
+full_hash=61a2bd5f59dbf31ef0ded1409aaa400e94c1baf5
+short_hash=61a2bd5
+message=feat(antigravity): share model-aware concurrency limits across workers
+date=2026-12-08 05:19:26 +0800
