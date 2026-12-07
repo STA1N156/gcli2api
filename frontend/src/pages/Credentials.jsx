@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import {
+  Activity,
   AlertCircle,
   Check,
   CheckCircle2,
@@ -61,9 +62,33 @@ export default function Credentials() {
   const [menu, setMenu] = useState(null);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [now, setNow] = useState(Date.now() / 1000);
+  const [concurrency, setConcurrency] = useState(null);
   useEffect(() => {
     const id = setInterval(() => setNow(Date.now() / 1000), 30000);
     return () => clearInterval(id);
+  }, []);
+  useEffect(() => {
+    const controller = new AbortController();
+    let timer;
+    const refreshConcurrency = async () => {
+      if (!document.hidden) {
+        try {
+          const { data } = await api.get("/creds/concurrency", {
+            signal: controller.signal,
+            timeout: 5000,
+          });
+          setConcurrency(data);
+        } catch {
+          if (!controller.signal.aborted) setConcurrency(null);
+        }
+      }
+      if (!controller.signal.aborted) timer = setTimeout(refreshConcurrency, 2000);
+    };
+    refreshConcurrency();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
   }, []);
   useEffect(() => {
     const controller = new AbortController();
@@ -311,6 +336,23 @@ export default function Credentials() {
           </section>
         ))}
       </div>
+      <section className="card account-concurrency" aria-label="AN 实时负载">
+        <div className="concurrency-stat">
+          <Activity size={17} className="text-emerald-400" />
+          <span>总并发</span>
+          <strong>{concurrency?.active.toLocaleString() ?? "—"}</strong>
+        </div>
+        <div className="concurrency-stat">
+          <Clock3 size={17} className="text-amber-400" />
+          <span>总排队</span>
+          <strong>{concurrency?.queued.toLocaleString() ?? "—"}</strong>
+        </div>
+        <div className="concurrency-stat">
+          <SlidersHorizontal size={17} className="text-indigo-400" />
+          <span>单账号上限</span>
+          <strong>{concurrency?.limit ?? "—"}</strong>
+        </div>
+      </section>
       <QuotaSummary />
       {notice && (
         <div
@@ -489,6 +531,7 @@ export default function Credentials() {
                 (until) => until > now,
               );
               const abnormal = item.disabled || !!item.error_codes?.length;
+              const [active, queued] = concurrency?.accounts[item.filename] ?? [0, 0];
               return (
                 <tr
                   key={item.filename}
@@ -512,7 +555,7 @@ export default function Credentials() {
                           .slice(0, 2)
                           .toUpperCase()}
                       </span>
-                      <div>
+                      <div className="min-w-0">
                         <div
                           className="credential-email"
                           title={item.user_email || item.filename}
@@ -546,7 +589,7 @@ export default function Credentials() {
                     )}
                   </td>
                   <td>
-                    <div className="space-y-1">
+                    <div className="credential-state">
                       <span
                         className={`inline-flex items-center gap-1.5 text-xs ${item.disabled ? "text-red-400" : abnormal ? "text-amber-400" : "text-emerald-400"}`}
                       >
@@ -557,6 +600,26 @@ export default function Credentials() {
                         <div className="flex items-center gap-1 text-[10px] text-blue-400">
                           <Snowflake size={11} />
                           冷却中
+                        </div>
+                      )}
+                      {concurrency && (
+                        <div className="account-load">
+                          <span className="account-load-track" aria-hidden="true">
+                            <span
+                              style={{
+                                width: `${Math.min(
+                                  100,
+                                  (active / concurrency.limit) * 100,
+                                )}%`,
+                              }}
+                            />
+                          </span>
+                          <span aria-label="当前并发 / 账号上限">
+                            {active}/{concurrency.limit}
+                          </span>
+                          {queued > 0 && (
+                          <span className="whitespace-nowrap text-amber-400">排队 {queued}</span>
+                          )}
                         </div>
                       )}
                     </div>

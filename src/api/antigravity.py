@@ -4,8 +4,8 @@ import asyncio
 import json
 import time
 import uuid
+from contextlib import AsyncExitStack
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from fastapi import Response
@@ -16,6 +16,7 @@ from config import (
     get_empty_output_error_enabled,
 )
 from log import log
+from src.antigravity_concurrency import CoordinatorUnavailable
 from src.api.empty_retry import retry_empty_response, retry_empty_stream
 from src.api.empty_output import (
     EMPTY_MODEL_OUTPUT_MESSAGE,
@@ -120,32 +121,17 @@ async def _get_valid_request_credential(
     model_name: str,
     session_key: Optional[str],
     attempted: Set[str],
-    selection_state: Optional[Dict[str, Any]] = None,
+    slots: AsyncExitStack,
 ) -> Optional[Tuple[str, str, str, dict]]:
-    """选择未尝试且可用于当前模型的凭证。"""
-    excluded = set(attempted)
-    while True:
-        result = await credential_manager.get_valid_credential(
-            mode="antigravity",
-            model_name=model_name,
-            session_key=session_key,
-            exclude_credentials=set(excluded),
-            selection_state=selection_state,
-        )
-        if not result:
-            return None
-        filename, credential_data = result
-        filename = Path(filename).name
-        excluded.add(filename)
-        token = credential_data.get("access_token") or credential_data.get("token")
-        project_id = credential_data.get("project_id")
-        if token and project_id:
-            attempted.add(filename)
-            return filename, token, project_id, credential_http_options(credential_data)
-        log.warning(f"[ANTIGRAVITY] 禁用缺少令牌或项目 ID 的凭证: {filename}")
-        await credential_manager.set_cred_disabled(
-            filename, True, mode="antigravity"
-        )
+    result = await slots.enter_async_context(credential_manager.generation_credential(
+        model_name, session_key, attempted,
+    ))
+    if not result:
+        return None
+    filename, data = result
+    attempted.add(filename)
+    token = data.get("access_token") or data.get("token")
+    return filename, token, data["project_id"], credential_http_options(data)
 
 
 def _response_from_httpx(response) -> Response:
@@ -245,6 +231,14 @@ def _move_system_prompt_for_retry(body: Dict[str, Any], final_payload: Dict[str,
     return True
 
 
+def _scheduler_unavailable():
+    return Response(
+        content=json.dumps({"error": {"message": "AN 并发调度暂不可用"}}, ensure_ascii=False),
+        status_code=503,
+        media_type="application/json",
+    )
+
+
 @retry_empty_stream
 async def stream_request(
     body: Dict[str, Any],
@@ -252,193 +246,197 @@ async def stream_request(
     headers: Optional[Dict[str, str]] = None,
 ):
     """流式请求；失败时只选择本次尚未尝试的可用凭证。"""
-    model_name = body.get("model", "")
-    session_key = extract_cache_session_key(body, headers)
-    attempted: Set[str] = set()
-    selection_state = {}
-    selected = await _get_valid_request_credential(
-        model_name, session_key, attempted, selection_state
-    )
-    if not selected:
-        yield Response(
-            content=json.dumps({"error": "当前无可用凭证"}),
-            status_code=500,
-            media_type="application/json",
-        )
-        return
+    try:
+        async with AsyncExitStack() as slots:
+            model_name = body.get("model", "")
+            session_key = extract_cache_session_key(body, headers)
+            attempted: Set[str] = set()
+            selected = await _get_valid_request_credential(
+                model_name, session_key, attempted, slots
+            )
+            if not selected:
+                yield Response(
+                    content=json.dumps({"error": "当前无可用凭证"}),
+                    status_code=500,
+                    media_type="application/json",
+                )
+                return
 
-    current_file, token, project_id, http_options = selected
-    api_url = await get_antigravity_api_url()
-    target_url = f"{api_url}/v1internal:streamGenerateContent?alt=sse"
-    auth_headers = build_antigravity_headers(token)
-    if headers:
-        auth_headers.update(_sanitize_antigravity_headers(headers))
-    auth_headers["Authorization"] = f"Bearer {token}"
-    inner_request = body.get("request", body)
-    final_payload, _ = await wrap_cli_request(
-        inner_request, model_name, project_id, session_key=session_key,
-        account_id=http_options.get("account_id"),
-    )
+            current_file, token, project_id, http_options = selected
+            api_url = await get_antigravity_api_url()
+            target_url = f"{api_url}/v1internal:streamGenerateContent?alt=sse"
+            auth_headers = build_antigravity_headers(token)
+            if headers:
+                auth_headers.update(_sanitize_antigravity_headers(headers))
+            auth_headers["Authorization"] = f"Bearer {token}"
+            inner_request = body.get("request", body)
+            final_payload, _ = await wrap_cli_request(
+                inner_request, model_name, project_id, session_key=session_key,
+                account_id=http_options.get("account_id"),
+            )
 
-    retry_config = await get_retry_config()
-    empty_output_error_enabled = await get_empty_output_error_enabled()
-    last_error: Optional[Response] = None
-    refreshed_after_401: Set[str] = set()
+            retry_config = await get_retry_config()
+            empty_output_error_enabled = await get_empty_output_error_enabled()
+            last_error: Optional[Response] = None
+            refreshed_after_401: Set[str] = set()
 
-    while True:
-        success_recorded = False
-        retry_current = False
-        retry_same = False
-        buffered_chunks = []
-        completion = {"finished": set()}
-        expected_candidates = final_payload["request"].get("generationConfig", {}).get("candidateCount", 1)
-        upstream = stream_post_async(
-            url=target_url,
-            body=order_request(final_payload),
-            native=native,
-            headers=auth_headers,
-            **http_options,
-        )
-        try:
-            async for chunk in upstream:
-                if isinstance(chunk, Response):
-                    error_text = (
-                        chunk.body.decode("utf-8", errors="replace")
-                        if isinstance(chunk.body, bytes)
-                        else str(chunk.body)
-                    )
-                    log.warning(
-                        "[ANTIGRAVITY STREAM] 上游返回 "
-                        f"{chunk.status_code}: credential={current_file}, "
-                        f"model={model_name}, "
-                        f"request_id={final_payload.get('requestId', '')}"
-                    )
-                    if (
-                        chunk.status_code == 401
-                        and current_file not in refreshed_after_401
-                    ):
-                        refreshed_after_401.add(current_file)
-                        refreshed = await credential_manager.refresh_credential(
-                            current_file, mode="antigravity"
-                        )
-                        if refreshed:
-                            refreshed_token = (
-                                refreshed.get("access_token")
-                                or refreshed.get("token")
+            while True:
+                success_recorded = False
+                retry_current = False
+                retry_same = False
+                buffered_chunks = []
+                completion = {"finished": set()}
+                expected_candidates = final_payload["request"].get("generationConfig", {}).get("candidateCount", 1)
+                upstream = stream_post_async(
+                    url=target_url,
+                    body=order_request(final_payload),
+                    native=native,
+                    headers=auth_headers,
+                    **http_options,
+                )
+                try:
+                    async for chunk in upstream:
+                        if isinstance(chunk, Response):
+                            error_text = (
+                                chunk.body.decode("utf-8", errors="replace")
+                                if isinstance(chunk.body, bytes)
+                                else str(chunk.body)
                             )
-                            refreshed_project = refreshed.get("project_id")
-                            if refreshed_token and refreshed_project:
-                                http_options = credential_http_options(refreshed)
-                                auth_headers["Authorization"] = (
-                                    f"Bearer {refreshed_token}"
+                            log.warning(
+                                "[ANTIGRAVITY STREAM] 上游返回 "
+                                f"{chunk.status_code}: credential={current_file}, "
+                                f"model={model_name}, "
+                                f"request_id={final_payload.get('requestId', '')}"
+                            )
+                            if (
+                                chunk.status_code == 401
+                                and current_file not in refreshed_after_401
+                            ):
+                                refreshed_after_401.add(current_file)
+                                refreshed = await credential_manager.refresh_credential(
+                                    current_file, mode="antigravity"
                                 )
-                                final_payload["project"] = refreshed_project
-                                final_payload["requestId"] = _generate_request_id(
-                                    model_name, final_payload["request"], http_options.get("account_id")
-                                )
+                                if refreshed:
+                                    refreshed_token = (
+                                        refreshed.get("access_token")
+                                        or refreshed.get("token")
+                                    )
+                                    refreshed_project = refreshed.get("project_id")
+                                    if refreshed_token and refreshed_project:
+                                        http_options = credential_http_options(refreshed)
+                                        auth_headers["Authorization"] = (
+                                            f"Bearer {refreshed_token}"
+                                        )
+                                        final_payload["project"] = refreshed_project
+                                        final_payload["requestId"] = _generate_request_id(
+                                            model_name, final_payload["request"], http_options.get("account_id")
+                                        )
+                                        retry_same = True
+                                        break
+                            client_chunk = rewrite_input_token_limit_response(
+                                _rewrite_resource_exhausted_response(chunk)
+                            )
+                            if chunk.status_code == 429 and client_chunk is not chunk:
+                                if success_recorded or not _move_system_prompt_for_retry(body, final_payload):
+                                    yield client_chunk
+                                    return
+                                final_payload["requestId"] = _generate_request_id(model_name, final_payload["request"], http_options.get("account_id"))
                                 retry_same = True
                                 break
-                    client_chunk = rewrite_input_token_limit_response(
-                        _rewrite_resource_exhausted_response(chunk)
-                    )
-                    if chunk.status_code == 429 and client_chunk is not chunk:
-                        if success_recorded or not _move_system_prompt_for_retry(body, final_payload):
-                            yield client_chunk
-                            return
-                        final_payload["requestId"] = _generate_request_id(model_name, final_payload["request"], http_options.get("account_id"))
-                        retry_same = True
-                        break
-                    await _record_response_error(
-                        current_file, model_name, chunk.status_code, error_text
-                    )
-                    if success_recorded or (chunk.status_code != 404 and not is_retryable_status(chunk.status_code)):
-                        yield client_chunk
-                        return
-                    last_error = client_chunk
-                    retry_current = True
-                    break
+                            await _record_response_error(
+                                current_file, model_name, chunk.status_code, error_text
+                            )
+                            if success_recorded or (chunk.status_code != 404 and not is_retryable_status(chunk.status_code)):
+                                yield client_chunk
+                                return
+                            last_error = client_chunk
+                            retry_current = True
+                            break
 
-                response_complete = not native and stream_chunk_finishes_response(
-                    chunk, completion, expected_candidates
-                )
-                if not success_recorded:
-                    if empty_output_error_enabled:
-                        buffered_chunks.append(chunk)
-                        if not stream_chunk_has_visible_output(chunk):
-                            if response_complete:
-                                break
-                            continue
-                    record_api_call_success_later(
-                        credential_manager,
-                        current_file,
-                        mode="antigravity",
-                        model_name=model_name,
-                    )
-                    success_recorded = True
-                    if empty_output_error_enabled:
-                        for buffered_chunk in buffered_chunks:
-                            yield buffered_chunk
-                        buffered_chunks.clear()
-                    else:
-                        yield chunk
-                else:
-                    yield chunk
-                if response_complete:
-                    # Reuse healthy connections; bound peers that never close their stream.
-                    try:
-                        async with asyncio.timeout(0.1):
-                            async for _ in upstream:
+                        response_complete = not native and stream_chunk_finishes_response(
+                            chunk, completion, expected_candidates
+                        )
+                        if not success_recorded:
+                            if empty_output_error_enabled:
+                                buffered_chunks.append(chunk)
+                                if not stream_chunk_has_visible_output(chunk):
+                                    if response_complete:
+                                        break
+                                    continue
+                            record_api_call_success_later(
+                                credential_manager,
+                                current_file,
+                                mode="antigravity",
+                                model_name=model_name,
+                            )
+                            success_recorded = True
+                            if empty_output_error_enabled:
+                                for buffered_chunk in buffered_chunks:
+                                    yield buffered_chunk
+                                buffered_chunks.clear()
+                            else:
+                                yield chunk
+                        else:
+                            yield chunk
+                        if response_complete:
+                            # Reuse healthy connections; bound peers that never close their stream.
+                            try:
+                                async with asyncio.timeout(0.1):
+                                    async for _ in upstream:
+                                        pass
+                            except TimeoutError:
                                 pass
-                    except TimeoutError:
-                        pass
-                    break
+                            break
 
-            if success_recorded:
-                return
-            if retry_same:
-                continue
-            if not retry_current:
-                if empty_output_error_enabled:
-                    await record_api_call_error(
-                        credential_manager,
-                        current_file,
-                        EMPTY_MODEL_OUTPUT_STATUS_CODE,
-                        mode="antigravity",
-                        model_name=model_name,
-                        error_message=EMPTY_MODEL_OUTPUT_MESSAGE,
+                    if success_recorded:
+                        return
+                    if retry_same:
+                        continue
+                    if not retry_current:
+                        if empty_output_error_enabled:
+                            await record_api_call_error(
+                                credential_manager,
+                                current_file,
+                                EMPTY_MODEL_OUTPUT_STATUS_CODE,
+                                mode="antigravity",
+                                model_name=model_name,
+                                error_message=EMPTY_MODEL_OUTPUT_MESSAGE,
+                            )
+                            yield build_empty_model_output_response()
+                        return
+                except Exception as exc:
+                    log.warning(
+                        f"[ANTIGRAVITY STREAM] 请求异常，切换凭证: {current_file}: {exc}"
                     )
-                    yield build_empty_model_output_response()
-                return
-        except Exception as exc:
-            log.warning(
-                f"[ANTIGRAVITY STREAM] 请求异常，切换凭证: {current_file}: {exc}"
-            )
-        finally:
-            await upstream.aclose()
+                finally:
+                    await upstream.aclose()
 
-        if retry_limit_reached(retry_config, len(attempted)):
-            yield last_error or Response(
-                content=json.dumps({"error": "请求失败，已达到凭证尝试上限"}),
-                status_code=500,
-                media_type="application/json",
-            )
-            return
-        if retry_config["retry_interval"] > 0:
-            await asyncio.sleep(retry_config["retry_interval"])
-        selected = await _get_valid_request_credential(
-            model_name, session_key, attempted, selection_state
-        )
-        if not selected:
-            yield last_error or Response(
-                content=json.dumps({"error": "没有更多可用凭证"}),
-                status_code=500,
-                media_type="application/json",
-            )
-            return
-        current_file, token, project_id, http_options = selected
-        auth_headers["Authorization"] = f"Bearer {token}"
-        final_payload["project"] = project_id
-        final_payload["requestId"] = _generate_request_id(model_name, final_payload["request"], http_options.get("account_id"))
+                await slots.aclose()
+                if retry_limit_reached(retry_config, len(attempted)):
+                    yield last_error or Response(
+                        content=json.dumps({"error": "请求失败，已达到凭证尝试上限"}),
+                        status_code=500,
+                        media_type="application/json",
+                    )
+                    return
+                if retry_config["retry_interval"] > 0:
+                    await asyncio.sleep(retry_config["retry_interval"])
+                selected = await _get_valid_request_credential(
+                    model_name, session_key, attempted, slots
+                )
+                if not selected:
+                    yield last_error or Response(
+                        content=json.dumps({"error": "没有更多可用凭证"}),
+                        status_code=500,
+                        media_type="application/json",
+                    )
+                    return
+                current_file, token, project_id, http_options = selected
+                auth_headers["Authorization"] = f"Bearer {token}"
+                final_payload["project"] = project_id
+                final_payload["requestId"] = _generate_request_id(model_name, final_payload["request"], http_options.get("account_id"))
+    except CoordinatorUnavailable:
+        yield _scheduler_unavailable()
 
 
 @retry_empty_response
@@ -451,133 +449,137 @@ async def non_stream_request(
             stream_request(body=body, native=False, headers=headers)
         )
 
-    model_name = body.get("model", "")
-    session_key = extract_cache_session_key(body, headers)
-    attempted: Set[str] = set()
-    selection_state = {}
-    selected = await _get_valid_request_credential(
-        model_name, session_key, attempted, selection_state
-    )
-    if not selected:
-        return Response(
-            content=json.dumps({"error": "当前无可用凭证"}),
-            status_code=500,
-            media_type="application/json",
-        )
-
-    current_file, token, project_id, http_options = selected
-    api_url = await get_antigravity_api_url()
-    target_url = f"{api_url}/v1internal:generateContent"
-    auth_headers = build_antigravity_headers(token)
-    if headers:
-        auth_headers.update(_sanitize_antigravity_headers(headers))
-    auth_headers["Authorization"] = f"Bearer {token}"
-    inner_request = body.get("request", body)
-    final_payload, _ = await wrap_cli_request(
-        inner_request, model_name, project_id, session_key=session_key,
-        account_id=http_options.get("account_id"),
-    )
-
-    retry_config = await get_retry_config()
-    empty_output_error_enabled = await get_empty_output_error_enabled()
-    last_error: Optional[Response] = None
-    refreshed_after_401: Set[str] = set()
-
-    while True:
-        try:
-            response = await post_async(
-                url=target_url,
-                json=order_request(final_payload),
-                headers=auth_headers,
-                **http_options,
+    try:
+        async with AsyncExitStack() as slots:
+            model_name = body.get("model", "")
+            session_key = extract_cache_session_key(body, headers)
+            attempted: Set[str] = set()
+            selected = await _get_valid_request_credential(
+                model_name, session_key, attempted, slots
             )
-            if response.status_code == 200:
-                if empty_output_error_enabled and is_empty_model_output(
-                    response.content
-                ):
-                    await record_api_call_error(
-                        credential_manager,
-                        current_file,
-                        EMPTY_MODEL_OUTPUT_STATUS_CODE,
-                        mode="antigravity",
-                        model_name=model_name,
-                        error_message=EMPTY_MODEL_OUTPUT_MESSAGE,
-                    )
-                    return build_empty_model_output_response()
-                await record_api_call_success(
-                    credential_manager,
-                    current_file,
-                    mode="antigravity",
-                    model_name=model_name,
+            if not selected:
+                return Response(
+                    content=json.dumps({"error": "当前无可用凭证"}),
+                    status_code=500,
+                    media_type="application/json",
                 )
-                return _response_from_httpx(response)
 
-            if (
-                response.status_code == 401
-                and current_file not in refreshed_after_401
-            ):
-                refreshed_after_401.add(current_file)
-                refreshed = await credential_manager.refresh_credential(
-                    current_file, mode="antigravity"
-                )
-                if refreshed:
-                    refreshed_token = (
-                        refreshed.get("access_token") or refreshed.get("token")
+            current_file, token, project_id, http_options = selected
+            api_url = await get_antigravity_api_url()
+            target_url = f"{api_url}/v1internal:generateContent"
+            auth_headers = build_antigravity_headers(token)
+            if headers:
+                auth_headers.update(_sanitize_antigravity_headers(headers))
+            auth_headers["Authorization"] = f"Bearer {token}"
+            inner_request = body.get("request", body)
+            final_payload, _ = await wrap_cli_request(
+                inner_request, model_name, project_id, session_key=session_key,
+                account_id=http_options.get("account_id"),
+            )
+
+            retry_config = await get_retry_config()
+            empty_output_error_enabled = await get_empty_output_error_enabled()
+            last_error: Optional[Response] = None
+            refreshed_after_401: Set[str] = set()
+
+            while True:
+                try:
+                    response = await post_async(
+                        url=target_url,
+                        json=order_request(final_payload),
+                        headers=auth_headers,
+                        **http_options,
                     )
-                    refreshed_project = refreshed.get("project_id")
-                    if refreshed_token and refreshed_project:
-                        http_options = credential_http_options(refreshed)
-                        auth_headers["Authorization"] = f"Bearer {refreshed_token}"
-                        final_payload["project"] = refreshed_project
+                    if response.status_code == 200:
+                        if empty_output_error_enabled and is_empty_model_output(
+                            response.content
+                        ):
+                            await record_api_call_error(
+                                credential_manager,
+                                current_file,
+                                EMPTY_MODEL_OUTPUT_STATUS_CODE,
+                                mode="antigravity",
+                                model_name=model_name,
+                                error_message=EMPTY_MODEL_OUTPUT_MESSAGE,
+                            )
+                            return build_empty_model_output_response()
+                        await record_api_call_success(
+                            credential_manager,
+                            current_file,
+                            mode="antigravity",
+                            model_name=model_name,
+                        )
+                        return _response_from_httpx(response)
+
+                    if (
+                        response.status_code == 401
+                        and current_file not in refreshed_after_401
+                    ):
+                        refreshed_after_401.add(current_file)
+                        refreshed = await credential_manager.refresh_credential(
+                            current_file, mode="antigravity"
+                        )
+                        if refreshed:
+                            refreshed_token = (
+                                refreshed.get("access_token") or refreshed.get("token")
+                            )
+                            refreshed_project = refreshed.get("project_id")
+                            if refreshed_token and refreshed_project:
+                                http_options = credential_http_options(refreshed)
+                                auth_headers["Authorization"] = f"Bearer {refreshed_token}"
+                                final_payload["project"] = refreshed_project
+                                final_payload["requestId"] = _generate_request_id(model_name, final_payload["request"], http_options.get("account_id"))
+                                continue
+
+                    error_text = getattr(response, "text", "") or ""
+                    original_error = _response_from_httpx(response)
+                    last_error = rewrite_input_token_limit_response(
+                        _rewrite_resource_exhausted_response(original_error)
+                    )
+                    log.warning(
+                        f"[ANTIGRAVITY] 上游返回 {response.status_code}: "
+                        f"credential={current_file}, model={model_name}, "
+                        f"request_id={final_payload.get('requestId', '')}"
+                    )
+                    if response.status_code == 429 and last_error is not original_error:
+                        if not _move_system_prompt_for_retry(body, final_payload):
+                            return last_error
                         final_payload["requestId"] = _generate_request_id(model_name, final_payload["request"], http_options.get("account_id"))
                         continue
+                    await _record_response_error(
+                        current_file, model_name, response.status_code, error_text
+                    )
+                    if response.status_code != 404 and not is_retryable_status(response.status_code):
+                        return last_error
+                except Exception as exc:
+                    log.warning(
+                        f"[ANTIGRAVITY] 请求异常，切换凭证: {current_file}: {exc}"
+                    )
 
-            error_text = getattr(response, "text", "") or ""
-            original_error = _response_from_httpx(response)
-            last_error = rewrite_input_token_limit_response(
-                _rewrite_resource_exhausted_response(original_error)
-            )
-            log.warning(
-                f"[ANTIGRAVITY] 上游返回 {response.status_code}: "
-                f"credential={current_file}, model={model_name}, "
-                f"request_id={final_payload.get('requestId', '')}"
-            )
-            if response.status_code == 429 and last_error is not original_error:
-                if not _move_system_prompt_for_retry(body, final_payload):
-                    return last_error
+                await slots.aclose()
+                if retry_limit_reached(retry_config, len(attempted)):
+                    return last_error or Response(
+                        content=json.dumps({"error": "请求失败，已达到凭证尝试上限"}),
+                        status_code=500,
+                        media_type="application/json",
+                    )
+                if retry_config["retry_interval"] > 0:
+                    await asyncio.sleep(retry_config["retry_interval"])
+                selected = await _get_valid_request_credential(
+                    model_name, session_key, attempted, slots
+                )
+                if not selected:
+                    return last_error or Response(
+                        content=json.dumps({"error": "没有更多可用凭证"}),
+                        status_code=500,
+                        media_type="application/json",
+                    )
+                current_file, token, project_id, http_options = selected
+                auth_headers["Authorization"] = f"Bearer {token}"
+                final_payload["project"] = project_id
                 final_payload["requestId"] = _generate_request_id(model_name, final_payload["request"], http_options.get("account_id"))
-                continue
-            await _record_response_error(
-                current_file, model_name, response.status_code, error_text
-            )
-            if response.status_code != 404 and not is_retryable_status(response.status_code):
-                return last_error
-        except Exception as exc:
-            log.warning(
-                f"[ANTIGRAVITY] 请求异常，切换凭证: {current_file}: {exc}"
-            )
-
-        if retry_limit_reached(retry_config, len(attempted)):
-            return last_error or Response(
-                content=json.dumps({"error": "请求失败，已达到凭证尝试上限"}),
-                status_code=500,
-                media_type="application/json",
-            )
-        if retry_config["retry_interval"] > 0:
-            await asyncio.sleep(retry_config["retry_interval"])
-        selected = await _get_valid_request_credential(
-            model_name, session_key, attempted, selection_state
-        )
-        if not selected:
-            return last_error or Response(
-                content=json.dumps({"error": "没有更多可用凭证"}),
-                status_code=500,
-                media_type="application/json",
-            )
-        current_file, token, project_id, http_options = selected
-        auth_headers["Authorization"] = f"Bearer {token}"
-        final_payload["project"] = project_id
-        final_payload["requestId"] = _generate_request_id(model_name, final_payload["request"], http_options.get("account_id"))
+    except CoordinatorUnavailable:
+        return _scheduler_unavailable()
 
 
 async def _refresh_credential_models(filename):

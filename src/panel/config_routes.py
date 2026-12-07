@@ -9,6 +9,9 @@ from fastapi.responses import JSONResponse, Response
 
 import config
 from src.api.vertex import KEY_PREFIX as VERTEX_KEY_PREFIX
+from src.antigravity_concurrency import (
+    DEFAULT_LIMIT, LIMIT_KEY, MAX_LIMIT, CoordinatorUnavailable, antigravity_concurrency,
+)
 from log import log
 from src.keeplive import keepalive_service
 from src.models import ConfigSaveRequest
@@ -118,6 +121,7 @@ async def get_config(token: str = Depends(verify_panel_token)):
         current_config["request_capture_status"] = await get_request_capture_status()
         current_config["vertex_max_retry_credentials"] = await config.get_vertex_max_retry_credentials()
         current_config["vertex_retries_per_key"] = await config.get_vertex_retries_per_key()
+        current_config.setdefault(LIMIT_KEY, DEFAULT_LIMIT)
 
         return JSONResponse(content={"config": current_config, "env_locked": list(env_locked_keys)})
 
@@ -240,6 +244,15 @@ async def save_config(request: ConfigSaveRequest, token: str = Depends(verify_pa
             if not isinstance(new_config["password"], str):
                 raise HTTPException(status_code=400, detail="访问密码必须是字符串")
 
+        if LIMIT_KEY in new_config:
+            limit = new_config[LIMIT_KEY]
+            if type(limit) is not int or not 1 <= limit <= MAX_LIMIT:
+                raise HTTPException(status_code=400, detail=f"AN 单账号并发上限必须是 1–{MAX_LIMIT} 的整数")
+            try:
+                await antigravity_concurrency.configure(limit)
+            except CoordinatorUnavailable as exc:
+                raise HTTPException(status_code=503, detail=str(exc)) from exc
+
         # 获取环境变量锁定的配置键
         env_locked_keys = get_env_locked_keys()
 
@@ -248,7 +261,7 @@ async def save_config(request: ConfigSaveRequest, token: str = Depends(verify_pa
         for key in _REMOVED_CREDENTIAL_POLICY_KEYS:
             await storage_adapter.delete_config(key)
         for key, value in new_config.items():
-            if key not in env_locked_keys and not key.startswith(VERTEX_KEY_PREFIX):
+            if key != LIMIT_KEY and key not in env_locked_keys and not key.startswith(VERTEX_KEY_PREFIX):
                 await storage_adapter.set_config(key, value)
                 if key in ("password", "api_password", "panel_password"):
                     log.debug(f"设置{key}字段为: {value}")

@@ -63,4 +63,4 @@ class AntigravityIdentityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(body["request"]["generationConfig"]["thinkingConfig"]["thinkingLevel"], "LOW")
 
     def test_hub_header(self):
-        self.assertEqual(build_antigravity_headers("token")["User-Agent"],"antigravity/hub/2.36.0 (aidev_client; os_type=windows; arch=amd64; cl=1031268331; datacollection_opt_in=false)")
+        self.assertEqual(build_antigravity_headers("token")["User-Agent"],"antigravity/hub/2.37.0 (aidev_client; os_type=windows; arch=amd64; cl=1033035865; datacollection_opt_in=false)")

@@ -15,6 +15,8 @@ from fastapi.staticfiles import StaticFiles
 
 from config import get_server_host, get_server_port
 from log import log
+from src.antigravity_concurrency import antigravity_concurrency, shared_coordinator
+from src.router.generation_disconnect import GenerationDisconnectMiddleware
 
 # Import managers and utilities
 from src.credential_manager import credential_manager
@@ -112,6 +114,7 @@ async def lifespan(app: FastAPI):
         log.error(f"保活服务启动失败: {e}")
 
     from src.vertex_proxy_pool import vertex_proxy_pool
+    await antigravity_concurrency.start()
     await vertex_proxy_pool.start()
 
     global _memory_trim_task
@@ -128,6 +131,7 @@ async def lifespan(app: FastAPI):
     # 清理资源
     log.info("开始关闭 GCLI2API 主服务")
     await vertex_proxy_pool.stop()
+    await antigravity_concurrency.stop()
 
     # 停止保活服务
     try:
@@ -233,6 +237,7 @@ class RequestCaptureMiddleware:
         await self.app(scope, replay_receive, capture_send)
 
 app.add_middleware(RequestCaptureMiddleware)
+app.add_middleware(GenerationDisconnectMiddleware)
 
 # 挂载路由器
 
@@ -325,7 +330,8 @@ def main():
         config.workers = workers
         config.application_path = "web:app"
 
-        run(config)
+        with shared_coordinator():
+            run(config)
 
 if __name__ == "__main__":
     main()

@@ -9,6 +9,14 @@ const groups = [
     note: "凭证切换、会话复用和响应行为。",
     fields: [
       [
+        "antigravity_account_concurrency",
+        "AN 单账号并发上限",
+        "number",
+        "默认 3，可用账号全部满额后排队。",
+        1,
+        1000,
+      ],
+      [
         "credential_retry_limit_enabled",
         "限制凭证尝试次数",
         "bool",

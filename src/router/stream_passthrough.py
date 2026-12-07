@@ -1,6 +1,7 @@
 import json
 from typing import Any, AsyncIterator
 
+from anyio import CancelScope
 from fastapi import Response
 from fastapi.responses import StreamingResponse
 from src.converter.image_input import ImageInputError
@@ -16,6 +17,19 @@ async def prepend_async_item(first_item: Any, iterator: AsyncIterator[Any]):
 async def read_first_async_item(iterator: AsyncIterator[Any]) -> Any:
     """Python 3.9-compatible async equivalent of built-in anext()."""
     return await iterator.__anext__()
+
+
+class _ClosingStreamingResponse(StreamingResponse):
+    def __init__(self, first_item, iterator, media_type):
+        super().__init__(prepend_async_item(first_item, iterator), media_type=media_type)
+        self._source = iterator
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            with CancelScope(shield=True):
+                await self._source.aclose()
 
 
 async def build_streaming_response_or_error(
@@ -38,12 +52,10 @@ async def build_streaming_response_or_error(
         )
 
     if isinstance(first_item, Response):
+        await iterator.aclose()
         return first_item
 
-    return StreamingResponse(
-        prepend_async_item(first_item, iterator),
-        media_type=media_type,
-    )
+    return _ClosingStreamingResponse(first_item, iterator, media_type)
 
 
 def unwrap_gemini_response_sse_chunk(chunk: Any) -> Any:

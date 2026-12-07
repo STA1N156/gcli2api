@@ -89,6 +89,7 @@ class ModelRoutingTests(unittest.IsolatedAsyncioTestCase):
                 await self.backend.update_credential_state("b.json", {"supported_models": ["pro"]})
                 await self.backend.update_credential_state("z.json", {"disabled": True})
                 manager = self.manager()
+                manager._generation_cursor = -1
                 calls = []
 
                 async def post(**kwargs):

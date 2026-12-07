@@ -2,6 +2,7 @@ import ast
 import asyncio
 import __future__
 import json
+from contextlib import AsyncExitStack
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
@@ -10,6 +11,7 @@ from unittest.mock import AsyncMock
 from fastapi import Response
 from src.api.empty_output import stream_chunk_finishes_response, stream_chunk_has_visible_output
 from src.antigravity_identity import order_request
+from src.antigravity_concurrency import CoordinatorUnavailable
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -64,6 +66,8 @@ class StreamCompletionTests(unittest.IsolatedAsyncioTestCase):
             "get_retry_config": AsyncMock(return_value={"retry_interval": 0}),
             "get_empty_output_error_enabled": AsyncMock(return_value=True),
             "stream_post_async": upstream,
+            "AsyncExitStack": AsyncExitStack,
+            "CoordinatorUnavailable": CoordinatorUnavailable,
             "stream_chunk_finishes_response": stream_chunk_finishes_response,
             "stream_chunk_has_visible_output": stream_chunk_has_visible_output,
             "record_api_call_success_later": record,

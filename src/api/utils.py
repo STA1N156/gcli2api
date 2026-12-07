@@ -372,6 +372,9 @@ async def collect_streaming_response(stream_generator, *, check_empty_output: bo
             status_code=500,
             media_type="application/json"
         )
+    finally:
+        if close_stream := getattr(stream_generator, "aclose", None):
+            await close_stream()
 
     if debug_enabled:
         log.debug(f"[STREAM COLLECTOR] Finished iteration, has_data={has_data}, line_count={line_count}")

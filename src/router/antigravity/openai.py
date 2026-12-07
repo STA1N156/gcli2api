@@ -15,6 +15,8 @@ if str(project_root) not in sys.path:
 import json
 
 # 第三方库
+from contextlib import aclosing
+
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 
@@ -171,73 +173,74 @@ async def chat_completions(
             stream_gen = anti_truncation_gemini_stream(api_request, backend.stream_request)
         else:
             stream_gen = backend.stream_request(body=api_request, native=False)
-        try:
-            first_chunk = await read_first_async_item(stream_gen)
-        except StopAsyncIteration:
-            return
-
-        if isinstance(first_chunk, Response):
-            yield first_chunk
-            return
-
-        response_id = str(uuid.uuid4())
-        model_state = {}
-
-        # yield所有数据,处理可能的错误Response
-        async for chunk in prepend_async_item(first_chunk, stream_gen):
-            # 检查是否是Response对象（错误情况）
-            if isinstance(chunk, Response):
-                # 将Response转换为SSE格式的错误消息
-                try:
-                    error_content = chunk.body if isinstance(chunk.body, bytes) else (chunk.body or b'').encode('utf-8')
-                    gemini_error = json.loads(error_content.decode('utf-8'))
-                    # 转换为 OpenAI 格式错误
-                    from src.converter.openai2gemini import convert_gemini_to_openai_response
-                    openai_error = convert_gemini_to_openai_response(
-                        gemini_error,
-                        response_model,
-                        chunk.status_code
-                    )
-                    yield f"data: {json.dumps(openai_error)}\n\n".encode('utf-8')
-                except Exception:
-                    yield f"data: {json.dumps({'error': 'Stream error'})}\n\n".encode('utf-8')
-                yield b"data: [DONE]\n\n"
+        async with aclosing(stream_gen):
+            try:
+                first_chunk = await read_first_async_item(stream_gen)
+            except StopAsyncIteration:
                 return
-            else:
-                # 正常的bytes数据，转换为 OpenAI 格式
-                chunk_str = chunk.decode('utf-8') if isinstance(chunk, bytes) else chunk
 
-                # 跳过空行
-                if not chunk_str.strip():
-                    continue
+            if isinstance(first_chunk, Response):
+                yield first_chunk
+                return
 
-                # 处理 [DONE] 标记
-                if chunk_str.strip() == "data: [DONE]":
-                    yield "data: [DONE]\n\n".encode('utf-8')
-                    return
+            response_id = str(uuid.uuid4())
+            model_state = {}
 
-                # 解析并转换 Gemini chunk 为 OpenAI 格式
-                if chunk_str.startswith("data: "):
+            # yield所有数据,处理可能的错误Response
+            async for chunk in prepend_async_item(first_chunk, stream_gen):
+                # 检查是否是Response对象（错误情况）
+                if isinstance(chunk, Response):
+                    # 将Response转换为SSE格式的错误消息
                     try:
-                        # 转换为 OpenAI 格式
-                        from src.converter.openai2gemini import convert_gemini_to_openai_stream
-                        openai_chunk_str = convert_gemini_to_openai_stream(
-                            chunk_str,
+                        error_content = chunk.body if isinstance(chunk.body, bytes) else (chunk.body or b'').encode('utf-8')
+                        gemini_error = json.loads(error_content.decode('utf-8'))
+                        # 转换为 OpenAI 格式错误
+                        from src.converter.openai2gemini import convert_gemini_to_openai_response
+                        openai_error = convert_gemini_to_openai_response(
+                            gemini_error,
                             response_model,
-                            response_id,
-                            model_state=model_state,
-                            forward_usage_only=use_vertex,
+                            chunk.status_code
                         )
+                        yield f"data: {json.dumps(openai_error)}\n\n".encode('utf-8')
+                    except Exception:
+                        yield f"data: {json.dumps({'error': 'Stream error'})}\n\n".encode('utf-8')
+                    yield b"data: [DONE]\n\n"
+                    return
+                else:
+                    # 正常的bytes数据，转换为 OpenAI 格式
+                    chunk_str = chunk.decode('utf-8') if isinstance(chunk, bytes) else chunk
 
-                        if openai_chunk_str:
-                            yield openai_chunk_str.encode('utf-8')
-
-                    except Exception as e:
-                        log.error(f"Failed to convert chunk: {e}")
+                    # 跳过空行
+                    if not chunk_str.strip():
                         continue
 
-        # 发送结束标记
-        yield "data: [DONE]\n\n".encode('utf-8')
+                    # 处理 [DONE] 标记
+                    if chunk_str.strip() == "data: [DONE]":
+                        yield "data: [DONE]\n\n".encode('utf-8')
+                        return
+
+                    # 解析并转换 Gemini chunk 为 OpenAI 格式
+                    if chunk_str.startswith("data: "):
+                        try:
+                            # 转换为 OpenAI 格式
+                            from src.converter.openai2gemini import convert_gemini_to_openai_stream
+                            openai_chunk_str = convert_gemini_to_openai_stream(
+                                chunk_str,
+                                response_model,
+                                response_id,
+                                model_state=model_state,
+                                forward_usage_only=use_vertex,
+                            )
+
+                            if openai_chunk_str:
+                                yield openai_chunk_str.encode('utf-8')
+
+                        except Exception as e:
+                            log.error(f"Failed to convert chunk: {e}")
+                            continue
+
+            # 发送结束标记
+            yield "data: [DONE]\n\n".encode('utf-8')
 
     return await build_streaming_response_or_error(stream_generator())
 

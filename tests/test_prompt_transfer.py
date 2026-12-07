@@ -2,6 +2,7 @@ import ast
 import asyncio
 import __future__
 import copy
+from contextlib import AsyncExitStack
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -9,6 +10,7 @@ import unittest
 from unittest.mock import AsyncMock
 
 from fastapi import Response
+from src.antigravity_concurrency import CoordinatorUnavailable
 from src.converter.anti_truncation import move_system_to_first_user
 from src.antigravity_identity import order_request
 
@@ -99,7 +101,8 @@ class PromptRetryTests(unittest.IsolatedAsyncioTestCase):
                         yield response if response is error else "data: OK"
 
                     scope = dict(PromptTransferTests.scope)
-                    scope.update(asyncio=asyncio, log=SimpleNamespace(info=lambda *a: None, warning=lambda *a: None),
+                    scope.update(asyncio=asyncio, AsyncExitStack=AsyncExitStack, CoordinatorUnavailable=CoordinatorUnavailable,
+                                 log=SimpleNamespace(info=lambda *a: None, warning=lambda *a: None),
                                  order_request=order_request,
                                  extract_cache_session_key=lambda *a: "session", _get_valid_request_credential=select,
                                  get_antigravity_api_url=AsyncMock(return_value="https://example.invalid"),

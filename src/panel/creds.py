@@ -15,6 +15,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, Respons
 from fastapi.responses import JSONResponse
 
 from log import log
+from src.antigravity_concurrency import CoordinatorUnavailable, antigravity_concurrency
 from src.credential_manager import credential_manager
 from src.credential_identity import normalize_email
 from src.agy_transport import normalize_proxy_url
@@ -43,6 +44,14 @@ from .utils import validate_mode
 
 # 创建路由器
 router = APIRouter(prefix="/creds", tags=["credentials"])
+
+
+@router.get("/concurrency")
+async def get_credential_concurrency(_token: str = Depends(verify_panel_token)):
+    try:
+        return await antigravity_concurrency.snapshot()
+    except CoordinatorUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 # =============================================================================
@@ -1499,13 +1508,14 @@ async def test_credential(
         payload["request"]["generationConfig"]["maxOutputTokens"] = 1
 
         # 单次最小请求，不额外触发大模型推理。
-        response = await post_async(
-            url=f"{api_base_url}/v1internal:generateContent",
-            json=payload,
-            headers=headers,
-            timeout=30.0,
-            **credentials.http_options,
-        )
+        async with antigravity_concurrency.slot(filename):
+            response = await post_async(
+                url=f"{api_base_url}/v1internal:generateContent",
+                json=payload,
+                headers=headers,
+                timeout=30.0,
+                **credentials.http_options,
+            )
 
         # 返回实际的状态码和详细信息
         status_code = response.status_code
@@ -1590,6 +1600,8 @@ async def test_credential(
             }
         )
 
+    except CoordinatorUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     except HTTPException:
         raise
     except Exception as e:

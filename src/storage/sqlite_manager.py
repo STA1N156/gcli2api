@@ -230,6 +230,7 @@ class SQLiteManager:
 
                 -- 是否启用信用额度模式（仅 antigravity，有效值 0/1）
                 enable_credit INTEGER DEFAULT 0,
+                supported_models TEXT DEFAULT '[]',
 
                 -- 轮换相关
                 rotation_order INTEGER DEFAULT 0,

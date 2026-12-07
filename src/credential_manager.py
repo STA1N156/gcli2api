@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import os
 import time
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -15,6 +16,7 @@ from config import (
     get_session_affinity_ttl_seconds,
 )
 from log import log
+from src.antigravity_concurrency import antigravity_concurrency
 from src.google_oauth_api import Credentials, fetch_project_id_and_tier, get_user_email
 from src.credential_identity import normalize_email
 from src.model_cooldown import has_active_model_cooldown
@@ -28,6 +30,7 @@ SESSION_BINDING_PRUNE_INTERVAL_SECONDS = 60
 SESSION_BINDING_CACHE_SECONDS = 10
 SESSION_BINDING_RENEW_SECONDS = 60
 ROUND_ROBIN_MAX_KEYS = 4096
+GENERATION_CANDIDATES_TTL = 1.0
 
 
 class CredentialManager:
@@ -43,6 +46,11 @@ class CredentialManager:
         self._session_bindings: Dict[str, Tuple[str, float, float]] = {}
         self._session_renewals: Dict[str, asyncio.Task] = {}
         self._round_robin_cursors: Dict[str, int] = {}
+        self._generation_states = {}
+        self._generation_models = {}
+        self._generation_expires = 0.0
+        self._generation_lock = asyncio.Lock()
+        self._generation_cursor = os.getpid()
         self._session_lock = asyncio.Lock()
         self._last_session_prune = 0.0
 
@@ -233,6 +241,18 @@ class CredentialManager:
 
         return mode != "antigravity" or supports_model(state.get("supported_models"), model_name) is not False
 
+    def _partition_credential_candidates(self, states, mode, model_name, excluded):
+        matched, unknown = [], []
+        for filename, state in states.items():
+            name = os.path.basename(filename)
+            if name in excluded or not self._credential_state_allows_model(
+                state, mode=mode, model_name=model_name
+            ):
+                continue
+            group = matched if mode != "antigravity" or not model_name or state.get("supported_models") else unknown
+            group.append(name)
+        return matched, unknown
+
     async def _get_available_credential(
         self, *, mode: str, model_name: Optional[str], exclude_credentials: Set[str],
         session_fallback_key: Optional[str] = None,
@@ -241,14 +261,7 @@ class CredentialManager:
         selection_state = {} if selection_state is None else selection_state
         if "candidates" not in selection_state:
             states = await self._storage_adapter.get_all_credential_states(mode=mode)
-            matched, unknown = [], []
-            for filename, state in states.items():
-                if os.path.basename(filename) in exclude_credentials or not self._credential_state_allows_model(
-                    state, mode=mode, model_name=model_name
-                ):
-                    continue
-                group = matched if mode != "antigravity" or not model_name or state.get("supported_models") else unknown
-                group.append(os.path.basename(filename))
+            matched, unknown = self._partition_credential_candidates(states, mode, model_name, exclude_credentials)
             candidates = matched or unknown
             if session_fallback_key:
                 candidates.sort(key=lambda filename: (
@@ -267,7 +280,6 @@ class CredentialManager:
             # Try unprobed accounts only after all confirmed matches are exhausted.
             fallback = sorted(unknown) if matched else []
             selection_state.update(candidates=candidates + fallback, position=0)
-
         candidates = selection_state["candidates"]
         while selection_state["position"] < len(candidates):
             filename = candidates[selection_state["position"]]
@@ -277,6 +289,91 @@ class CredentialManager:
             )
             if result is not None:
                 return result
+        return None
+
+    async def _generation_candidates(self, model_name):
+        if time.monotonic() >= self._generation_expires:
+            async with self._generation_lock:
+                if time.monotonic() >= self._generation_expires:
+                    self._generation_states = await self._storage_adapter.get_all_credential_states(mode="antigravity")
+                    self._generation_models.clear()
+                    self._generation_expires = time.monotonic() + GENERATION_CANDIDATES_TTL
+        if model_name not in self._generation_models:
+            matched, unknown = self._partition_credential_candidates(
+                self._generation_states, "antigravity", model_name, (),
+            )
+            if len(self._generation_models) >= ROUND_ROBIN_MAX_KEYS:
+                self._generation_models.clear()
+            matches = tuple(sorted(matched))
+            candidates = matches + tuple(sorted(unknown))
+            self._generation_models[model_name] = (matches or candidates, candidates)
+        return self._generation_models[model_name]
+
+    @asynccontextmanager
+    async def generation_credential(self, model_name, session_key, attempted):
+        await self._ensure_initialized()
+        mode = "antigravity"
+        binding_key = None
+        bound = None
+        ttl = 0
+        if session_key and await get_session_affinity_enabled():
+            binding_key = self._session_binding_key(mode, model_name, session_key)
+            ttl = await get_session_affinity_ttl_seconds()
+            bound = await self._get_session_binding(binding_key, ttl)
+
+        excluded = set(attempted)
+        preferred = bound if bound not in excluded else None
+        candidates = None
+        if not preferred:
+            first_choices, candidates = await self._generation_candidates(model_name)
+            if first_choices:
+                self._generation_cursor += 1
+                start = self._generation_cursor % len(first_choices)
+                preferred = first_choices[start]
+                if preferred in excluded:
+                    preferred = None
+        if preferred:
+            async with antigravity_concurrency.slot(preferred, wait=False) as filename:
+                if filename:
+                    result = await self._load_generation_credential(filename, model_name, binding_key, ttl)
+                    if result:
+                        yield result
+                        return
+                    excluded.add(filename)
+
+        if candidates is None:
+            _, candidates = await self._generation_candidates(model_name)
+        if excluded:
+            candidates = tuple(name for name in candidates if name not in excluded)
+        replacement_binding = None if bound in candidates else binding_key
+        while candidates:
+            async with antigravity_concurrency.slot(candidates, preferred=preferred) as filename:
+                selected_binding = binding_key if filename == bound else replacement_binding
+                result = await self._load_generation_credential(filename, model_name, selected_binding, ttl)
+                if result:
+                    yield result
+                    return
+            if filename == bound:
+                replacement_binding = binding_key
+            candidates = tuple(name for name in candidates if name != filename)
+        yield None
+
+    async def _load_generation_credential(self, filename, model_name, binding_key, ttl):
+        result = await self._get_bound_credential_if_available(
+            filename, mode="antigravity", model_name=model_name, exclude_credentials=set(),
+        )
+        if result:
+            _, data = result
+            if await self._should_refresh_token(data):
+                data = await self._refresh_token(data, filename, mode="antigravity")
+            if data:
+                token = data.get("access_token") or data.get("token")
+                if token and data.get("project_id"):
+                    await self._remember_session_binding(binding_key, filename, ttl)
+                    return filename, data
+                log.warning(f"[ANTIGRAVITY] 禁用缺少令牌或项目 ID 的凭证: {filename}")
+                await self.set_cred_disabled(filename, True, mode="antigravity")
+        await self._forget_session_binding(binding_key, filename)
         return None
 
     async def get_valid_credential(
@@ -792,6 +889,12 @@ class _CredentialManagerSingleton:
                 log.debug("CredentialManager singleton initialized")
 
         return self._instance
+
+    @asynccontextmanager
+    async def generation_credential(self, model_name, session_key, attempted):
+        manager = await self._get_or_create()
+        async with manager.generation_credential(model_name, session_key, attempted) as selected:
+            yield selected
 
     def __getattr__(self, name):
         """代理所有方法调用到真实的 CredentialManager 实例"""

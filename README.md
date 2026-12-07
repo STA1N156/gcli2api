@@ -36,9 +36,12 @@ Ultra Lite 单独识别、显示和筛选；凭证测试使用 `gemini-3.5-flash
 清除旧 `marked_prompts` 及其历史备份表，压缩数据库，再启动工作进程。
 非提示词数据的恢复备份保存在凭证目录下的 `backups/`。
 
+在「设置 → 请求与响应」可调整 AN 单账号并发上限，默认 3。优先使用支持所选模型且有空位的账号，全部满额后排队。
+Docker 和 `WORKERS=N python web.py` 启动的同一服务实例共用队列。凭证页显示每账号及全实例的并发与排队数。
+
 ### 版本与账号导入
 
-出站标识固定为 `antigravity/hub/2.36.0 (aidev_client; os_type=windows; arch=amd64; cl=1031268331; datacollection_opt_in=false)`，
+出站标识固定为 `antigravity/hub/2.37.0 (aidev_client; os_type=windows; arch=amd64; cl=1033035865; datacollection_opt_in=false)`，
 不再查询 GitHub CLI 版本。
 
 Google 请求继续通过常驻 Go 传输进程和每账号独立连接池发送，使用 HTTP/1.1，

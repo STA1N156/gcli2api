@@ -21,6 +21,7 @@ let settings = {
   googleapis_proxy_url: "https://www.googleapis.com",
   antigravity_api_url: "https://daily-cloudcode-pa.googleapis.com",
   credential_retry_limit_enabled: true,
+  antigravity_account_concurrency: 3,
   max_retry_credentials: 15,
   vertex_max_retry_credentials: 5,
   vertex_retries_per_key: 0,
@@ -84,7 +85,7 @@ export async function respond(config) {
     return result({
       success: true,
       version: "local-preview",
-      antigravity_cli_version: "1.5.2",
+      antigravity_cli_version: "2.37.0",
       date: "本地开发",
       message: "上游 React 面板适配与样式优化",
       check_update: !!params.check_update,
@@ -108,6 +109,13 @@ export async function respond(config) {
     capture = { ...capture, active: false };
     return result({ status: capture });
   }
+  if (path === "/creds/concurrency")
+    return result({
+      limit: settings.antigravity_account_concurrency,
+      active: 5,
+      queued: 3,
+      accounts: { [items[0]?.filename]: [3, 3], [items[1]?.filename]: [2, 0] },
+    });
   if (path === "/creds/status") {
     const abnormal = (item) => item.disabled || item.error_codes.length > 0;
     const filtered = items.filter(

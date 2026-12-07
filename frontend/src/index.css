@@ -264,6 +264,66 @@
   margin-top: 26px;
   border-top: 1px solid #252936;
 }
+.card.account-concurrency {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  padding: .8rem 0;
+}
+.concurrency-stat {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .4rem;
+  padding: .2rem clamp(.55rem, 2vw, 1.3rem);
+  font-size: .78rem;
+  color: #aeb5c8;
+}
+.concurrency-stat + .concurrency-stat { border-inline-start: 1px solid #313647; }
+.concurrency-stat strong {
+  margin-inline-start: auto;
+  font-size: 1.15rem;
+  color: #eef1fa;
+  font-variant-numeric: tabular-nums;
+}
+.credential-state {
+  display: grid;
+  justify-items: start;
+  gap: .25rem;
+}
+.account-load {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .3rem;
+  color: #aeb5c8;
+  font-size: .7rem;
+  font-variant-numeric: tabular-nums;
+}
+.account-load-track {
+  width: 1.75rem;
+  height: .2rem;
+  border-radius: 1rem;
+  overflow: hidden;
+  background: #34394a;
+}
+.account-load-track > span {
+  display: block;
+  height: 100%;
+  background: #34d399;
+}
+@media (max-width: 600px) {
+  .concurrency-stat {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: .2rem .3rem;
+  }
+  .concurrency-stat > span {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    white-space: nowrap;
+  }
+}
+
 .stats-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -776,10 +836,10 @@
   }
   .credential-table tbody tr {
     display: grid;
-    grid-template-columns: 22px minmax(0, 1fr) auto;
+    grid-template-columns: 22px auto minmax(0, 1fr) auto;
     align-items: center;
-    gap: 12px 9px;
-    padding: 16px 14px 8px;
+    gap: 8px;
+    padding: 12px 12px 4px;
     background: #151923;
     border: 1px solid #2a2f3e;
     border-radius: 12px;
@@ -796,7 +856,7 @@
     align-self: center;
   }
   .credential-table td:nth-child(2) {
-    grid-column: 2 / 4;
+    grid-column: 2 / -1;
     grid-row: 1;
   }
   .credential-table td:nth-child(3) {
@@ -804,19 +864,33 @@
     grid-row: 2;
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 5px;
+  }
+  .credential-table td:nth-child(3) > div {
+    margin-top: 0;
   }
   .credential-table td:nth-child(4) {
-    grid-column: 3;
+    grid-column: 3 / -1;
     grid-row: 2;
-    text-align: right;
+  }
+  .credential-state {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px 8px;
+  }
+  .credential-state > * {
+    white-space: nowrap;
+  }
+  .account-load-track {
+    width: 1.25rem;
   }
   .credential-table td:nth-child(5) {
-    grid-column: 1 / 3;
+    grid-column: 1 / 4;
     grid-row: 3;
   }
   .credential-table td:nth-child(6) {
-    grid-column: 3;
+    grid-column: 4;
     grid-row: 3;
   }
   .credential-avatar {
@@ -826,11 +900,11 @@
     font-size: 10px;
   }
   .credential-email {
-    max-width: 230px;
+    max-width: none;
     font-size: 12px;
   }
   .credential-file {
-    max-width: 210px;
+    max-width: none;
     font-size: 9px;
     margin-top: 3px;
   }

@@ -15,6 +15,8 @@ if str(project_root) not in sys.path:
 import json
 
 # 第三方库
+from contextlib import aclosing
+
 from fastapi import APIRouter, Depends, HTTPException, Path, Request
 from fastapi.responses import JSONResponse
 
@@ -197,31 +199,32 @@ async def stream_generate_content(
             stream_gen = anti_truncation_gemini_stream(api_request, backend.stream_request)
         else:
             stream_gen = backend.stream_request(body=api_request, native=use_vertex)
-        try:
-            first_chunk = await read_first_async_item(stream_gen)
-        except StopAsyncIteration:
-            return
-
-        if isinstance(first_chunk, Response):
-            yield first_chunk
-            return
-
-        # 只在确实有 response 包装时才拆 JSON
-        async for chunk in prepend_async_item(first_chunk, stream_gen):
-            # 检查是否是Response对象（错误情况）
-            if isinstance(chunk, Response):
-                # 将Response转换为SSE格式的错误消息
-                try:
-                    error_content = chunk.body if isinstance(chunk.body, bytes) else (chunk.body or b'').encode('utf-8')
-                    error_json = json.loads(error_content.decode('utf-8'))
-                except Exception:
-                    error_json = {"error": {"code": chunk.status_code, "message": "upstream error", "status": "ERROR"}}
-                log.error(f"[ANTIGRAVITY STREAM] 返回错误给客户端: status={chunk.status_code}, error={str(error_json)[:200]}")
-                yield f"data: {json.dumps(error_json)}\n\n".encode('utf-8')
-                yield b"data: [DONE]\n\n"
+        async with aclosing(stream_gen):
+            try:
+                first_chunk = await read_first_async_item(stream_gen)
+            except StopAsyncIteration:
                 return
 
-            yield unwrap_gemini_response_sse_chunk(chunk)
+            if isinstance(first_chunk, Response):
+                yield first_chunk
+                return
+
+            # 只在确实有 response 包装时才拆 JSON
+            async for chunk in prepend_async_item(first_chunk, stream_gen):
+                # 检查是否是Response对象（错误情况）
+                if isinstance(chunk, Response):
+                    # 将Response转换为SSE格式的错误消息
+                    try:
+                        error_content = chunk.body if isinstance(chunk.body, bytes) else (chunk.body or b'').encode('utf-8')
+                        error_json = json.loads(error_content.decode('utf-8'))
+                    except Exception:
+                        error_json = {"error": {"code": chunk.status_code, "message": "upstream error", "status": "ERROR"}}
+                    log.error(f"[ANTIGRAVITY STREAM] 返回错误给客户端: status={chunk.status_code}, error={str(error_json)[:200]}")
+                    yield f"data: {json.dumps(error_json)}\n\n".encode('utf-8')
+                    yield b"data: [DONE]\n\n"
+                    return
+
+                yield unwrap_gemini_response_sse_chunk(chunk)
 
     return await build_streaming_response_or_error(stream_generator())
 
