@@ -1,4 +1,4 @@
-full_hash=c27182d67b400b37643de3c9779e55e34dafd363
-short_hash=c27182d
-message=fix(vertex): align anti-truncation tool mode and user input lookup
-date=2026-12-07 04:38:33 +0800
+full_hash=5ac183321f517c47e47892922181679a92fbe04c
+short_hash=5ac1833
+message=fix(anti-truncation): inject reply tool regardless of client tool choice
+date=2026-12-07 21:11:42 +0800
