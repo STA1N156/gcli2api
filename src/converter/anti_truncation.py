@@ -19,7 +19,7 @@ SHORT_THINKING_INSTRUCTION = (
 
 
 def apply_anti_truncation(payload: Dict[str, Any], *, latest_user_only: bool = False) -> Dict[str, Any]:
-    """Add the reply tool without mutating messages or overriding caller-owned tools."""
+    """Add the reply tool while preserving existing tools and caller-owned replies."""
     request = payload.get("request", {})
     tools = request.get("tools") or []
     declarations = [
@@ -29,13 +29,8 @@ def apply_anti_truncation(payload: Dict[str, Any], *, latest_user_only: bool = F
     ]
     config = request.get("toolConfig") or {}
     function_config = config.get("functionCallingConfig") or config.get("function_calling_config") or {}
-    # RP-Hub may already supply output_reply. Its caller must receive that tool
-    # unchanged. Explicit required/none/named choices also belong to the caller.
-    if any(item.get("name") == REPLY_TOOL_NAME for item in declarations) or (
-        str(function_config.get("mode", "")).upper() in ("ANY", "NONE")
-        or function_config.get("allowedFunctionNames")
-        or function_config.get("allowed_function_names")
-    ):
+    # A caller-owned output_reply retains its schema and selection rules.
+    if any(item.get("name") == REPLY_TOOL_NAME for item in declarations):
         return payload
 
     reply_tool = {
@@ -56,6 +51,7 @@ def apply_anti_truncation(payload: Dict[str, Any], *, latest_user_only: bool = F
     # Other functions remain available, just as RP-Hub uses required when its
     # caller has enabled real tools. With no other functions, force output_reply.
     function_config.pop("allowedFunctionNames", None)
+    function_config.pop("allowed_function_names", None)
     if not declarations:
         function_config["allowedFunctionNames"] = [REPLY_TOOL_NAME]
     system_instruction = dict(request.get("systemInstruction") or {})
