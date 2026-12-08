@@ -1,4 +1,4 @@
-full_hash=61a2bd5f59dbf31ef0ded1409aaa400e94c1baf5
-short_hash=61a2bd5
-message=feat(antigravity): share model-aware concurrency limits across workers
-date=2026-12-08 05:19:26 +0800
+full_hash=f5652d90bbe9f50c866607cc4bfc88c2dc6eabbb
+short_hash=f5652d9
+message=fix(antigravity): resolve model aliases before scheduling
+date=2026-12-08 13:46:53 +0800
