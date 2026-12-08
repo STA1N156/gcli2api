@@ -30,6 +30,7 @@ class _Ticket:
     ready: asyncio.Future | None = None
     group: "_WaitGroup | None" = None
     number: int = 0
+    model: str = ""
 
 
 @dataclass(slots=True)
@@ -52,7 +53,7 @@ class AccountQueue:
         self.sequence = 0
         self._settings_lock = asyncio.Lock()
 
-    def reserve(self, accounts, wait=True, preferred=None):
+    def reserve(self, accounts, wait=True, preferred=None, model=""):
         if isinstance(accounts, _Catalog):
             names, eligible = accounts.names, accounts.members
         else:
@@ -82,7 +83,7 @@ class AccountQueue:
             if group is None:
                 group = self.waiting[eligible] = _WaitGroup(eligible)
         self.sequence += 1
-        ticket = _Ticket(preferred, asyncio.get_running_loop().create_future(), group, self.sequence)
+        ticket = _Ticket(preferred, asyncio.get_running_loop().create_future(), group, self.sequence, model)
         group.tickets[ticket] = None
         return ticket
 
@@ -120,14 +121,20 @@ class AccountQueue:
 
     def snapshot(self):
         accounts = {name: [active, 0] for name, active in self.active.items()}
+        queued_models = {}
         for group in self.waiting.values():
             for ticket in group.tickets:
                 accounts.setdefault(ticket.account, [0, 0])[1] += 1
+                if ticket.model:
+                    row = queued_models.setdefault(ticket.model, {"queued": 0, "max_candidates": 0})
+                    row["queued"] += 1
+                    row["max_candidates"] = max(row["max_candidates"], len(group.accounts))
         return {
             "limit": self.limit,
             "active": sum(active for active, _ in accounts.values()),
             "queued": sum(queued for _, queued in accounts.values()),
             "accounts": accounts,
+            "queued_models": queued_models,
         }
 
     async def load(self):
@@ -169,10 +176,10 @@ async def _serve_worker(reader, writer, queue, token):
         while line := await reader.readline():
             command, request_id, *args = json.loads(line)
             if command == "acquire":
-                accounts, wait, preferred = args
+                accounts, wait, preferred, model = args
                 if isinstance(accounts, int):
                     accounts = catalogs[accounts]
-                ticket = queue.reserve(accounts, wait, preferred)
+                ticket = queue.reserve(accounts, wait, preferred, model)
                 if ticket is not None:
                     tickets[request_id] = ticket
                 if ticket is None or ticket.group is None:
@@ -286,7 +293,7 @@ class AntigravityConcurrency:
             self.waiting.pop(request_id, None)
 
     @asynccontextmanager
-    async def slot(self, accounts, *, wait=True, preferred=None):
+    async def slot(self, accounts, *, wait=True, preferred=None, model=""):
         if isinstance(accounts, str):
             accounts = (accounts,)
         if self.remote and (not self.writer or self.writer.is_closing()):
@@ -304,7 +311,7 @@ class AntigravityConcurrency:
             catalog, index = self.catalogs[key]
             accounts = index if self.remote else catalog
         if not self.remote:
-            ticket = self.queue.reserve(accounts, wait, preferred)
+            ticket = self.queue.reserve(accounts, wait, preferred, model)
             try:
                 if ticket is not None and ticket.group is not None:
                     await asyncio.shield(ticket.ready)
@@ -314,7 +321,7 @@ class AntigravityConcurrency:
                     self.queue.release(ticket)
             return
 
-        request_id, waiter = self._submit("acquire", accounts, wait, preferred)
+        request_id, waiter = self._submit("acquire", accounts, wait, preferred, model)
         try:
             account = await waiter
             self.waiting.pop(request_id, None)

@@ -600,6 +600,14 @@ def _clamp_temperature(generation_config: Dict[str, Any]) -> None:
         generation_config.pop("temperature", None)
 
 
+_ANTIGRAVITY_DEFAULT_VARIANTS = {
+    "gemini-3.8-flash": "tiered",
+    "gemini-4-hydrogen": "high",
+    "gemini-4-neon": "high",
+    "gemini-4-carbon": "high",
+}
+
+
 def _normalize_antigravity_request(
     result: Dict[str, Any],
     model: str,
@@ -617,7 +625,10 @@ def _normalize_antigravity_request(
         model.lower().startswith(("gemini-3", "gemini-4")) or "claude" in model.lower()
     )
     xhigh_base = xhigh_model_base(model)
-    if supports_thinking_level and model.lower().endswith(("-max", "-xhigh")):
+    tiered_hydrogen = model.lower() in {
+        "gemini-4-hydrogen-tiered-high", "gemini-4-hydrogen-tiered-xhigh",
+    }
+    if supports_thinking_level and not tiered_hydrogen and model.lower().endswith(("-max", "-xhigh")):
         model = f"{xhigh_base}-xhigh" if xhigh_base else model.rsplit("-", 1)[0] + "-high"
     legacy_claude_thinking = model.lower() in {
         "claude-opus-4-6-thinking", "claude-sonnet-4-6-thinking"
@@ -643,7 +654,7 @@ def _normalize_antigravity_request(
     thinking_config = generation_config.get("thinkingConfig", {})
     if thinking_config.get("thinkingLevel"):
         thinking_config.pop("thinkingBudget", None)
-    if xhigh_base:
+    if xhigh_base and not tiered_hydrogen:
         level = str(thinking_config.get("thinkingLevel") or "").lower()
         if level == "xhigh":
             model = f"{xhigh_base}-xhigh"
@@ -654,9 +665,15 @@ def _normalize_antigravity_request(
     # 针对 Gemini 模型：根据思考设置映射至真实的 Antigravity 后端模型 ID
     if "gemini" in model.lower():
         original_model = model
+        name = model.lower()
+        default_variant = _ANTIGRAVITY_DEFAULT_VARIANTS.get(name)
+        if default_variant:
+            level = str(thinking_config.get("thinkingLevel") or "").lower()
+            variant = level if level in {"low", "medium", "high"} else default_variant
+            model = f"{name}-{variant}"
 
         # Flash Lite 的等级别名只用于接收请求，上游使用基础型号。
-        if (
+        elif (
             suffix in {"low", "medium", "high"}
             and original_model.lower().rsplit("-", 1)[0] in {"gemini-3.1-flash-lite", "gemini-3.5-flash-lite"}
         ):

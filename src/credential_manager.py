@@ -347,7 +347,7 @@ class CredentialManager:
             candidates = tuple(name for name in candidates if name not in excluded)
         replacement_binding = None if bound in candidates else binding_key
         while candidates:
-            async with antigravity_concurrency.slot(candidates, preferred=preferred) as filename:
+            async with antigravity_concurrency.slot(candidates, preferred=preferred, model=model_name) as filename:
                 selected_binding = binding_key if filename == bound else replacement_binding
                 result = await self._load_generation_credential(filename, model_name, selected_binding, ttl)
                 if result:

@@ -14,6 +14,21 @@ class AntigravityIdentityTests(unittest.IsolatedAsyncioTestCase):
         result, _ = await wrap_cli_request(out, model, "project")
         return order_request(result)
 
+    async def test_bare_models_resolve_to_account_catalog_ids(self):
+        for requested, level, expected in (
+            ("gemini-4-hydrogen", None, "gemini-4-hydrogen-high"),
+            ("gemini-4-hydrogen", "MEDIUM", "gemini-4-hydrogen-medium"),
+            ("gemini-4-neon", "XHIGH", "gemini-4-neon-xhigh"),
+            ("gemini-4-carbon", None, "gemini-4-carbon-high"),
+            ("gemini-3.8-flash", None, "gemini-3.8-flash-tiered"),
+            ("gemini-4-hydrogen-tiered-xhigh", None, "gemini-4-hydrogen-tiered-xhigh"),
+        ):
+            with self.subTest(model=requested, level=level):
+                payload = {"model": requested}
+                if level:
+                    payload["thinkingConfig"] = {"thinkingLevel": level}
+                self.assertEqual((await self.normalized(payload))["model"], expected)
+
     async def test_hub_chat_keeps_tools_and_thinking(self):
         body = await self.normalized({"model":"gemini-3.8-flash-medium","contents":[{"role":"user","parts":[{"text":"Hi"}]}],
             "tools":[{"functionDeclarations":[{"name":"a","parameters":{"type":"object"}},{"name":"b","parameters":{"type":"object"}}]}]})
