@@ -1,4 +1,4 @@
-full_hash=f5652d90bbe9f50c866607cc4bfc88c2dc6eabbb
-short_hash=f5652d9
-message=fix(antigravity): resolve model aliases before scheduling
-date=2026-12-08 13:46:53 +0800
+full_hash=73f051c5394d9dc953fe6354f25f15ed9667d145
+short_hash=73f051c
+message=feat(vertex): track proxy request health and increase delays on consecutive 429s
+date=2026-12-15 15:30:40 +0800
