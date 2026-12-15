@@ -1,4 +1,4 @@
-import { Eye, EyeOff, Rocket } from "lucide-react";
+import { Eye, EyeOff } from "lucide-react";
 import { useState } from "react";
 import api from "../api";
 
@@ -27,20 +27,9 @@ export default function Login({ onSuccess }) {
   return (
     <div className="login-shell">
       <div className="login-card">
-        {/* Logo */}
-        <div className="text-center mb-8">
-          <div className="inline-flex items-center justify-center w-16 h-16 rounded-2xl bg-purple-600/20 mb-4">
-            <Rocket className="w-10 h-10 text-purple-400" />
-          </div>
-          <h1 className="text-3xl font-bold text-white">GCLI2API</h1>
-        </div>
-
-        {/* 登录卡片 */}
         <div className="card">
-          <h2 className="text-xl font-semibold mb-6 text-center">
-            登录控制面板
-          </h2>
-
+          <div className="brand"><img src="./assets/favicon.svg" width="32" height="32" alt=""/>GCLI2API</div>
+          <h1 className="text-xl font-semibold mb-6">登录控制台</h1>
           {error && (
             <div role="alert" className="notice notice-error mb-4">
               {error}
@@ -57,7 +46,7 @@ export default function Login({ onSuccess }) {
                   type={showPassword ? "text" : "password"}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  className="w-full px-4 py-3 bg-dark-800 border border-dark-600 rounded-lg text-white placeholder-gray-500 pr-12"
+                  className="input !pr-12"
                   placeholder="请输入控制面板密码"
                   autoComplete="current-password"
                   aria-label="控制面板密码"

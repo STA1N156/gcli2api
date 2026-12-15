@@ -8,7 +8,7 @@ from ast import literal_eval
 from contextlib import aclosing
 from email.utils import parsedate_to_datetime
 from itertools import count
-from random import randrange
+from random import randrange, uniform
 
 import httpx
 from fastapi.responses import JSONResponse
@@ -383,9 +383,17 @@ async def _request(body: dict, streaming: bool, native: bool = False, *, collect
     if model not in MODELS:
         yield _error(404, "Unknown Vertex Express model")
         return
-    keys = tuple(entry for entry in (await get_keys()).values() if entry.get("project_id"))
-    if not keys:
-        yield _error(503, "No Vertex API keys with a Project ID configured for the global endpoint")
+    attempts = throttled = quota = exhausted = 0
+
+    def finish(result):
+        status = getattr(result, "status_code", 200)
+        vertex_proxy_pool.record_usage(model, status, attempts, throttled, quota, exhausted)
+        return result
+
+    keys = await get_keys()
+    key_ids = [key_id for key_id, entry in keys.items() if entry.get("project_id")]
+    if not key_ids:
+        yield finish(_error(503, "No Vertex API keys with a Project ID configured for the global endpoint"))
         return
 
     stream_reply = alias.startswith(STREAM_REPLY_PREFIX)
@@ -395,19 +403,23 @@ async def _request(body: dict, streaming: bool, native: bool = False, *, collect
         body["request"], stream_reply, model, default_level, await get_return_thoughts_to_frontend(),
     )
     await _apply_safety_settings(payload)
-    start = next(_key_cursor) % len(keys)
+    start = next(_key_cursor) % len(key_ids)
     max_attempts = await get_vertex_max_retry_credentials()
-    attempt_keys = (keys[start:] + keys[:start])[:max_attempts]
+    count_keys = min(len(key_ids), max_attempts)
+    attempt_keys = [key_ids[(start + i) % len(key_ids)] for i in range(count_keys)]
+    del key_ids
     retries_per_key = await get_vertex_retries_per_key()
     retry_interval = await get_credential_retry_interval() if len(attempt_keys) > 1 or retries_per_key else 0
     remaining_keys = iter(attempt_keys)
-    entry = next(remaining_keys)
+    key_id = next(remaining_keys)
     retries = 0
     consecutive_429 = 0
     backoff_step = await get_vertex_429_backoff_step()
+    gentle_retry = await get_config_value("vertex_429_gentle_retry", False) is True
     global_proxy = await get_proxy_config()
     timeout = httpx.Timeout(GENERATION_TIMEOUT_SECONDS, connect=10, pool=10)
-    while entry is not None:
+    while key_id is not None:
+        entry = keys[key_id]
         key = entry["key"]
         endpoint = GLOBAL_ENDPOINT.format(project_id=entry["project_id"])
         try:
@@ -416,22 +428,41 @@ async def _request(body: dict, streaming: bool, native: bool = False, *, collect
                 json=payload, headers={"x-goog-api-key": key},
                 params={"alt": "sse"} if streaming else None,
             ) as response:
+                attempts += 1
+                vertex_proxy_pool.observe_key(model, key_id, response.status_code)
                 if not response.is_success:
                     status = response.status_code
                     retry_after = response.headers.get("Retry-After")
                     headers = {"Retry-After": retry_after} if retry_after else None
                     await response.aread()
                     retry_key = status in (401, 403, 404, 429)
+                    details = []
                     try:
                         error = response.json()["error"]
                         message = str(error["message"]).replace(key, "[redacted]")
+                        details = [d for d in error.get("details", []) if isinstance(d, dict)]
                         if status == 400:
                             retry_key = any(
                                 item.get("reason") in ("API_KEY_INVALID", "API_KEY_EXPIRED")
-                                for item in error.get("details", []) if isinstance(item, dict)
+                                for item in details
                             )
                     except (ValueError, TypeError, KeyError, IndexError):
                         message = f"Vertex Express returned HTTP {status}"
+                    if status == 429:
+                        throttled += 1
+                        reason = message.lower()
+                        if "quota exceeded" in reason or "quota metric" in reason or any(
+                            d.get("@type") == "type.googleapis.com/google.rpc.QuotaFailure" for d in details
+                        ):
+                            quota += 1
+                        elif "resource exhausted" in reason:
+                            exhausted += 1
+                        wait = _retry_after_seconds(retry_after)
+                        for detail in details:
+                            if detail.get("@type") == "type.googleapis.com/google.rpc.RetryInfo":
+                                duration = str(detail.get("retryDelay", ""))
+                                if re.fullmatch(r"[0-9]+(?:\.[0-9]+)?s", duration):
+                                    wait = max(wait, float(duration[:-1]))
                     result = _error(status, message, headers)
                 elif not streaming:
                     await response.aread()
@@ -455,7 +486,7 @@ async def _request(body: dict, streaming: bool, native: bool = False, *, collect
                             if not isinstance(data, dict):
                                 raise ValueError("Invalid Vertex Express stream event")
                             if "error" in data:
-                                yield _error(502, "Vertex Express returned a stream error")
+                                yield finish(_error(502, "Vertex Express returned a stream error"))
                                 return
                             if isinstance(data.get("usageMetadata"), dict):
                                 usage_metadata.update(data["usageMetadata"])
@@ -466,7 +497,7 @@ async def _request(body: dict, streaming: bool, native: bool = False, *, collect
                                     message = f"Google Vertex 未返回候选回复（{reason}）"
                                     if reason == "PROHIBITED_CONTENT":
                                         message = "Google Vertex 因涉及儿童性虐待内容 / 涉未成年人色情与剥削材料（CSAM）未返回回复"
-                                    yield _error(400, message)
+                                    yield finish(_error(400, message))
                                     return
                             data = processor.convert(data)
                             if data is None:
@@ -497,9 +528,9 @@ async def _request(body: dict, streaming: bool, native: bool = False, *, collect
                             yield f"data: {json.dumps(final)}\n\n".encode()
                     elif not has_output:
                         log.warning(f"[VERTEX] {model} 流结束时没有返回可用内容")
-                        yield build_empty_model_output_response()
+                        yield finish(build_empty_model_output_response())
                         return
-                    yield b"data: [DONE]\n\n"
+                    yield finish(b"data: [DONE]\n\n")
                     return
         except PoolUnavailable as exc:
             result = _error(503, str(exc))
@@ -510,25 +541,29 @@ async def _request(body: dict, streaming: bool, native: bool = False, *, collect
 
         if not retry_key:
             break
+        if status == 429 and gentle_retry and throttled >= 3:
+            break
         if status == 429 and retries < retries_per_key:
             retries += 1
         else:
-            entry = next(remaining_keys, None)
+            key_id = next(remaining_keys, None)
             retries = 0
-        if entry is None:
+        if key_id is None:
             break
         delay = retry_interval
         if status == 429:
             delay += consecutive_429 * backoff_step
+            delay = max(delay, wait)
+            if gentle_retry:
+                delay = max(delay, 2 ** (throttled - 1)) + uniform(0, 0.5)
             consecutive_429 += 1
-            delay = max(delay, _retry_after_seconds(retry_after))
             if delay > GENERATION_TIMEOUT_SECONDS:
                 break
         else:
             consecutive_429 = 0
         if delay > 0:
             await asyncio.sleep(delay)
-    yield result
+    yield finish(result)
 
 
 def stream_request(body: dict, native: bool = False):

@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+import hashlib
 import os
 import sqlite3
 import time
@@ -18,9 +19,16 @@ from src.agy_transport import normalize_proxy_url
 from src.httpx_client import http_client
 
 PROBE_AHEAD_SECONDS = 15
+BLOCK_AFTER_REQUESTS = 200
 _STATS_FIELDS = ("attempts", "successes", "throttled", "connection_errors", "response_ms_sum")
 _STATS_SELECT = ", ".join(_STATS_FIELDS)
 _STATS_UPDATE = "UPDATE proxies SET " + ", ".join(f"{key}={key}+?" for key in _STATS_FIELDS) + " WHERE url=?"
+_USAGE_FIELDS = ("requests", "succeeded", "final_429", "attempts", "throttled", "quota", "exhausted", "recovered")
+_USAGE_UPDATE = (
+    f"INSERT INTO vertex_usage (minute,model,{','.join(_USAGE_FIELDS)}) "
+    f"VALUES(?,?,{','.join('?' for _ in _USAGE_FIELDS)}) ON CONFLICT(minute,model) DO UPDATE SET "
+    + ", ".join(f"{key}={key}+excluded.{key}" for key in _USAGE_FIELDS)
+)
 
 
 def _request_stats(row):
@@ -29,6 +37,24 @@ def _request_stats(row):
     elapsed = stats.pop("response_ms_sum")
     stats["avg_response_ms"] = round(elapsed / responses) if responses else None
     return stats
+
+
+def _block_throttled_proxies(db, urls):
+    blocked = False
+    for url in urls:
+        result = db.execute(
+            "UPDATE proxies SET status='blocked', error='429 率超过 90%，已锁定' "
+            "WHERE url=? AND status<>'blocked' AND attempts>=? AND throttled*10>attempts*9",
+            (url, BLOCK_AFTER_REQUESTS),
+        )
+        blocked |= result.rowcount > 0
+    if blocked:
+        db.execute(
+            "UPDATE pool SET current_url='', current_index=NULL, next_at=0, retry_at=0, "
+            "owner='', lease_until=0, checking=NULL, last_error='当前代理已锁定，正在切换' "
+            "WHERE current_url IN (SELECT url FROM proxies WHERE status='blocked')"
+        )
+    return blocked
 
 
 def parse_proxies(text: str) -> list[str]:
@@ -70,6 +96,8 @@ class VertexProxyPool:
         self._clients = {}
         self._client_lock = asyncio.Lock()
         self._pending_stats = defaultdict(Counter)
+        self._pending_usage = defaultdict(Counter)
+        self._last_status = {}
         self._stats_task = None
         self._stopping = asyncio.Event()
 
@@ -90,6 +118,15 @@ class VertexProxyPool:
             self.path = str(directory / ".vertex-proxy-pool.sqlite3")
         await self._db(lambda db: db.executescript("""
             PRAGMA journal_mode=WAL;
+            CREATE TABLE IF NOT EXISTS vertex_usage (
+                minute INTEGER, model TEXT, requests INTEGER, succeeded INTEGER, final_429 INTEGER,
+                attempts INTEGER, throttled INTEGER, quota INTEGER, exhausted INTEGER, recovered INTEGER,
+                PRIMARY KEY(minute, model)
+            );
+            CREATE TABLE IF NOT EXISTS vertex_outcomes (
+                model TEXT, ref BLOB, ok INTEGER, limited INTEGER, denied INTEGER,
+                PRIMARY KEY(model, ref)
+            );
             CREATE TABLE IF NOT EXISTS proxies (
                 id INTEGER PRIMARY KEY, url TEXT NOT NULL UNIQUE,
                 status TEXT NOT NULL DEFAULT 'pending', checked_at REAL NOT NULL DEFAULT 0,
@@ -115,6 +152,10 @@ class VertexProxyPool:
             for field in _STATS_FIELDS:
                 if field not in existing:
                     db.execute(f"ALTER TABLE proxies ADD COLUMN {field} INTEGER NOT NULL DEFAULT 0")
+            _block_throttled_proxies(db, [row[0] for row in db.execute(
+                "SELECT url FROM proxies WHERE status<>'blocked' AND attempts>=? AND throttled*10>attempts*9",
+                (BLOCK_AFTER_REQUESTS,),
+            )])
         await self._db(migrate)
         if os.name != "nt":
             os.chmod(self.path, 0o600)
@@ -198,25 +239,94 @@ class VertexProxyPool:
             stats["successes"] += 200 <= status < 300
             stats["throttled"] += status == 429
             stats["response_ms_sum"] += elapsed_ms
+        self._schedule_flush()
+
+    def record_usage(self, model, status, attempts, throttled, quota, exhausted):
+        # One terminal outcome per generation. Never retain payloads or key identifiers.
+        if self.path is None:
+            return
+        success = 200 <= status < 300
+        counts = self._pending_usage[(int(time.time()) // 60, model)]
+        counts.update(requests=1, succeeded=success, final_429=status == 429, attempts=attempts,
+                      throttled=throttled, quota=quota, exhausted=exhausted, recovered=success and throttled > 0)
+        self._schedule_flush()
+
+    def observe_key(self, model, key_id, status):
+        if self.path is None or not (200 <= status < 300 or status in (401, 403, 429)):
+            return
+        ref = hashlib.blake2s(str(key_id).encode(), digest_size=12).digest()
+        times = self._last_status.setdefault((model, ref), [0, 0, 0])
+        times[0 if status < 300 else 1 if status == 429 else 2] = int(time.time()) // 60
+        self._schedule_flush()
+
+    async def usage(self, minutes):
+        now = int(time.time())
+        first = now // 60 - minutes + 1
+        step = 30 if minutes == 1440 else 1
+        sums = ", ".join(f"SUM({key}) AS {key}" for key in _USAGE_FIELDS)
+        def read(db):
+            db.execute("BEGIN")
+            rows = [dict(row) for row in db.execute(
+                f"SELECT (minute-?)/? AS bucket, model, {sums} FROM vertex_usage "
+                "WHERE minute BETWEEN ? AND ? GROUP BY bucket, model ORDER BY bucket, model",
+                (first, step, first, now // 60),
+            )]
+            # Return counts only. A key may receive both 2xx and 429 in the same window.
+            outcomes = [dict(row) for row in db.execute(
+                "SELECT model, COUNT(*) AS seen, SUM(ok>=?1) AS ok, SUM(limited>=?1) AS limited, "
+                "SUM(ok>=?1 AND limited>=?1) AS mixed, SUM(denied>=?1) AS denied "
+                "FROM vertex_outcomes WHERE MAX(ok,limited,denied)>=?1 GROUP BY model", (first,),
+            )]
+            return {"time": now, "start": first * 60, "minutes": minutes, "step": step,
+                    "rows": rows, "outcomes": outcomes}
+        return await self._db(read)
+
+    def _schedule_flush(self):
         if self._stats_task is None:
             self._stats_task = asyncio.create_task(self._write_stats(), name="vertex_proxy_stats")
 
     async def _write_stats(self):
         # Only the event loop mutates counters. Each worker adds its batch atomically.
         try:
-            while self._pending_stats:
+            while self._pending_stats or self._pending_usage or self._last_status:
                 with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(self._stopping.wait(), timeout=3)
                 batch, self._pending_stats = self._pending_stats, defaultdict(Counter)
-                rows = [(*(counts[key] for key in _STATS_FIELDS), proxy) for proxy, counts in batch.items()]
+                usage, self._pending_usage = self._pending_usage, defaultdict(Counter)
+                outcomes, self._last_status = self._last_status, {}
+
+                def save(db):
+                    if batch:
+                        db.executemany(_STATS_UPDATE, [(*(c[k] for k in _STATS_FIELDS), p) for p, c in batch.items()])
+                    blocked = _block_throttled_proxies(db, batch)
+                    if usage:
+                        db.executemany(_USAGE_UPDATE, [(*key, *(c[k] for k in _USAGE_FIELDS)) for key, c in usage.items()])
+                    if outcomes:
+                        db.executemany(
+                            "INSERT INTO vertex_outcomes VALUES(?,?,?,?,?) ON CONFLICT(model,ref) DO UPDATE SET "
+                            "ok=MAX(ok,excluded.ok),limited=MAX(limited,excluded.limited),denied=MAX(denied,excluded.denied)",
+                            [(*key, *times) for key, times in outcomes.items()],
+                        )
+                    if usage or outcomes:
+                        cutoff = int(time.time()) // 60 - 1440
+                        db.execute("DELETE FROM vertex_usage WHERE minute <= ?", (cutoff,))
+                        db.execute("DELETE FROM vertex_outcomes WHERE MAX(ok,limited,denied) <= ?", (cutoff,))
+                    return blocked
                 try:
-                    await self._db(lambda db: db.executemany(_STATS_UPDATE, rows))
+                    blocked = await self._db(save)
                 except sqlite3.Error:
                     for proxy, counts in batch.items():
                         self._pending_stats[proxy].update(counts)
-                    log.warning("[VERTEX] 代理统计写入失败，稍后重试")
+                    for key, counts in usage.items():
+                        self._pending_usage[key].update(counts)
+                    for key, times in outcomes.items():
+                        self._last_status[key] = list(map(max, times, self._last_status.get(key, times)))
+                    log.warning("[VERTEX] 请求统计写入失败，稍后重试")
                     if self._stopping.is_set():
                         break
+                else:
+                    if blocked:
+                        await self.refresh()
         finally:
             self._stats_task = None
 
@@ -250,16 +360,16 @@ class VertexProxyPool:
                 state = db.execute("SELECT * FROM pool WHERE owner=? AND enabled=1", (self.owner,)).fetchone()
                 if state is None:
                     return None
-                count = db.execute("SELECT COUNT(*) FROM proxies").fetchone()[0]
+                count = db.execute("SELECT COUNT(*) FROM proxies WHERE status<>'blocked'").fetchone()[0]
                 if visited >= count:
                     db.execute("UPDATE pool SET owner='', lease_until=0, checking=NULL, retry_at=?, "
                                "last_error='所有候选代理检查失败，30 秒后重试' WHERE owner=?",
                                (time.time() + 30, self.owner))
                     return None
-                row = db.execute("SELECT * FROM proxies WHERE id>=? ORDER BY id LIMIT 1",
+                row = db.execute("SELECT * FROM proxies WHERE status<>'blocked' AND id>=? ORDER BY id LIMIT 1",
                                  (state["next_index"],)).fetchone()
                 if row is None:
-                    row = db.execute("SELECT * FROM proxies ORDER BY id LIMIT 1").fetchone()
+                    row = db.execute("SELECT * FROM proxies WHERE status<>'blocked' ORDER BY id LIMIT 1").fetchone()
                 db.execute("UPDATE pool SET checking=?, lease_until=? WHERE owner=?",
                            (row["id"], time.time() + 30, self.owner))
                 return dict(row)
@@ -288,20 +398,22 @@ class VertexProxyPool:
                 state = db.execute("SELECT * FROM pool WHERE owner=? AND enabled=1", (self.owner,)).fetchone()
                 if state is None:
                     return False
-                db.execute("UPDATE proxies SET status=?, checked_at=?, latency_ms=?, error=? WHERE id=?",
+                usable = ok and not db.execute("SELECT 1 FROM proxies WHERE id=? AND status='blocked'", (row["id"],)).fetchone()
+                db.execute("UPDATE proxies SET status=?, checked_at=?, latency_ms=?, error=? WHERE id=? AND status<>'blocked'",
                            ("healthy" if ok else "failed", time.time(), latency, error, row["id"]))
                 following = db.execute("SELECT id FROM proxies WHERE id>? ORDER BY id LIMIT 1", (row["id"],)).fetchone()
                 next_index = following[0] if following else 1
                 db.execute("UPDATE pool SET next_index=?, rounds=rounds+? WHERE owner=?",
                            (next_index, int(not following), self.owner))
-                if ok:
+                if usable:
                     db.execute("UPDATE pool SET current_url=?, current_index=?, next_at=?, retry_at=0, "
                                "owner='', lease_until=0, checking=NULL, rotations=rotations+1, last_error='' WHERE owner=?",
                                (row["url"], row["id"], time.time() + state["interval_seconds"], self.owner))
                 else:
                     db.execute("UPDATE pool SET last_error=? WHERE owner=?", (error, self.owner))
-                return True
-            if not await self._db(finish) or ok:
+                return usable
+            selected = await self._db(finish)
+            if selected:
                 return
 
     async def _run(self):

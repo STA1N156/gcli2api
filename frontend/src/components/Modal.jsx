@@ -100,7 +100,7 @@ export default function Modal({
           <button
             aria-label="关闭弹窗"
             onClick={onClose}
-            className="text-gray-400 hover:text-white"
+            className="icon-button"
           >
             <X size={16} />
           </button>

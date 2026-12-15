@@ -898,7 +898,8 @@ class MongoDBManager:
         error_code_filter: Optional[str] = None,
         cooldown_filter: Optional[str] = None,
         preview_filter: Optional[str] = None,
-        tier_filter: Optional[str] = None
+        tier_filter: Optional[str] = None,
+        search: str = "",
     ) -> Dict[str, Any]:
         """
         获取凭证的摘要信息（不包含完整凭证数据）- 支持分页和状态筛选
@@ -1014,6 +1015,8 @@ class MongoDBManager:
                         continue
 
                 # 应用tier筛选
+                if search and search not in f"{summary['filename']} {summary['user_email'] or ''}".casefold():
+                    continue
                 summary["tier"] = normalize_subscription_tier(summary["tier"])
                 if tier_filter and tier_filter in SUBSCRIPTION_TIERS:
                     if summary["tier"] != tier_filter:

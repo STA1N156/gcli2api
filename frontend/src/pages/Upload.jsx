@@ -15,7 +15,7 @@ export default function UploadPage() {
     );
     setFiles((prev) => {
       const names = new Set(prev.map((f) => f.name));
-      return [...prev, ...valid.filter((f) => !names.has(f.name))];
+      return [...prev, ...valid.filter(f => !names.has(f.name) && names.add(f.name))];
     });
     setResults(null);
   };
@@ -50,12 +50,12 @@ export default function UploadPage() {
   const totalCount = results?.total_count || 0;
 
   return (
-    <div className="space-y-6">
+    <div className="upload-page space-y-4">
       <p className="page-note">按邮箱去重导入。已有邮箱会更新凭证并保留启停和冷却状态。</p>
 
       {/* 上传区域 */}
       <div
-        className={`border-2 border-dashed rounded-xl p-10 text-center cursor-pointer transition-colors ${
+        className={`card drop-zone border-dashed text-center cursor-pointer transition-colors ${
           dragOver
             ? "border-purple-500 bg-purple-500/10"
             : "border-dark-600 hover:border-dark-500"
@@ -80,9 +80,9 @@ export default function UploadPage() {
         }}
       >
         <Upload className="mx-auto text-purple-400 mb-3" size={32} />
-        <p className="text-gray-300">点击选择文件或拖拽文件到此区域</p>
+        <p className="text-gray-300">选择文件或拖到这里</p>
         <p className="text-gray-500 text-sm mt-1">
-          支持 .json 和 .zip 格式，ZIP 会自动提取其中的 JSON 凭证
+          JSON 或 ZIP · 可多选
         </p>
         <input
           ref={inputRef}
@@ -144,7 +144,7 @@ export default function UploadPage() {
                     {(f.size / 1024).toFixed(1)} KB
                   </span>
                   <button
-                    onClick={() => removeFile(f.name)}
+                    aria-label={"移除 " + f.name} disabled={uploading} onClick={() => removeFile(f.name)}
                     className="text-gray-500 hover:text-red-400"
                   >
                     <X size={14} />

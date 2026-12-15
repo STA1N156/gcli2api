@@ -4,7 +4,7 @@ import {
   Copy,
   ExternalLink,
   Loader2,
-  Rocket,
+  LogIn,
 } from "lucide-react";
 import { useState } from "react";
 import Modal from "../components/Modal";
@@ -104,8 +104,11 @@ export default function OAuth() {
   };
 
   return (
-    <div className="space-y-6">
-      <p className="page-note">使用 Google 账号授权。完成后系统将保存凭证，并读取项目 ID 和订阅等级。</p>
+    <div className="auth-page space-y-5">
+      <div className="card">
+      <ol className="auth-progress">{["获取链接","Google 授权","保存凭证"].map((step,i) =>
+        <li key={step} className={i <= (credsContent ? 2 : authUrl ? 1 : 0) ? "reached" : ""}><b>{i+1}</b>{step}</li>)}</ol>
+      <p className="page-note my-5">使用 Google 账号授权。完成后系统将保存凭证，并读取项目 ID 和订阅等级。</p>
 
       {/* 消息提示弹窗 */}
       {message && (
@@ -133,12 +136,13 @@ export default function OAuth() {
         {loading ? (
           <Loader2 className="animate-spin" size={18} />
         ) : (
-          <Rocket size={18} />
+          <LogIn size={18} />
         )}
-        获取 Antigravity 认证链接
+        获取认证链接
       </button>
 
-      {/* 认证链接 */}
+      </div>
+
       {authUrl && (
         <div className="card space-y-4">
           <h3 className="font-semibold">认证链接</h3>
@@ -176,7 +180,7 @@ export default function OAuth() {
               onClick={() => setShowCallbackInput(!showCallbackInput)}
               className="w-full flex items-center justify-between px-4 py-3 text-sm text-gray-400 hover:text-gray-200"
             >
-              <span>🚀 无法回源？试试快捷方式（粘贴回调URL）</span>
+              <span>手动粘贴回调地址</span>
               <ChevronDown
                 size={16}
                 className={`transition-transform ${showCallbackInput ? "rotate-180" : ""}`}
@@ -192,7 +196,7 @@ export default function OAuth() {
                   value={callbackUrl}
                   onChange={(e) => setCallbackUrl(e.target.value)}
                   placeholder="http://localhost:11451/?state=xxx&code=xxx&scope=xxx..."
-                  className="w-full px-3 py-2 bg-dark-800 border border-dark-600 rounded-lg text-sm text-white placeholder-gray-500"
+                  className="input"
                   rows={3}
                 />
                 <button

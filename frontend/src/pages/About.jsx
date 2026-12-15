@@ -15,13 +15,14 @@ export default function About({ version, onCheckUpdate, checkingUpdate }) {
   };
   const base = window.location.origin + getBasePath() + "antigravity/";
   return (
-    <div className="space-y-5 max-w-4xl">
+    <div className="space-y-5 info-page">
       <section className="card">
         <h2 className="section-title">API 接入</h2>
         <div className="divide-y divide-dark-700 mt-4">
           {[
             ["OpenAI Base URL", "v1"],
             ["聊天补全", "v1/chat/completions"],
+            ["模型列表", "v1/models"],
             ["Gemini", "v1beta/models"],
             ["Anthropic", "v1/messages"],
           ].map(([label, path]) => (
@@ -96,9 +97,7 @@ export default function About({ version, onCheckUpdate, checkingUpdate }) {
       <section className="card">
         <h2 className="section-title">关于</h2>
         <p className="text-xs text-gray-400 leading-7 mt-3">
-          控制面板基于上游 AGY2API React
-          界面改进，保留本分支的凭证管理、额度汇总及运行日志功能。遵循项目
-          CNC-1.0 许可证，仅供学习研究使用。
+          基于 AGY2API，遵循 CNC-1.0 许可证，仅供学习研究使用。
         </p>
         <a
           className="inline-flex items-center gap-2 text-purple-300 text-xs mt-4"

@@ -1,9 +1,7 @@
 import { useEffect, useState } from "react";
 import {
-  Activity,
   AlertCircle,
   Check,
-  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Clock3,
@@ -14,7 +12,6 @@ import {
   Play,
   RefreshCw,
   Search,
-  ShieldCheck,
   SlidersHorizontal,
   Snowflake,
   Wallet,
@@ -22,6 +19,7 @@ import {
 } from "lucide-react";
 import api, { downloadBlob, errorText } from "../api";
 import Modal from "../components/Modal";
+import AccountLoad, { useLive, number } from "../components/AccountLoad";
 import Choices from "../components/Choices";
 import QuotaSummary, { QuotaWindows } from "../components/QuotaSummary";
 
@@ -62,33 +60,18 @@ export default function Credentials() {
   const [menu, setMenu] = useState(null);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [now, setNow] = useState(Date.now() / 1000);
-  const [concurrency, setConcurrency] = useState(null);
+  const { data: concurrency, error: loadError } = useLive("/creds/concurrency", 2000);
+  const [term, setTerm] = useState("");
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setTerm(search.trim());
+      setPage(1);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [search]);
   useEffect(() => {
     const id = setInterval(() => setNow(Date.now() / 1000), 30000);
     return () => clearInterval(id);
-  }, []);
-  useEffect(() => {
-    const controller = new AbortController();
-    let timer;
-    const refreshConcurrency = async () => {
-      if (!document.hidden) {
-        try {
-          const { data } = await api.get("/creds/concurrency", {
-            signal: controller.signal,
-            timeout: 5000,
-          });
-          setConcurrency(data);
-        } catch {
-          if (!controller.signal.aborted) setConcurrency(null);
-        }
-      }
-      if (!controller.signal.aborted) timer = setTimeout(refreshConcurrency, 2000);
-    };
-    refreshConcurrency();
-    return () => {
-      controller.abort();
-      clearTimeout(timer);
-    };
   }, []);
   useEffect(() => {
     const controller = new AbortController();
@@ -102,6 +85,7 @@ export default function Credentials() {
           offset: (page - 1) * size,
           limit: size,
           status_filter: status,
+          search: term,
           tier_filter: tier,
           cooldown_filter: cooldown,
           error_code_filter: errorCode,
@@ -116,7 +100,7 @@ export default function Credentials() {
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [page, size, status, tier, cooldown, errorCode, revision]);
+  }, [page, size, status, tier, cooldown, errorCode, term, revision]);
 
   const refresh = () => setRevision((v) => v + 1);
   const act = async (action, filenames) => {
@@ -272,11 +256,7 @@ export default function Credentials() {
       setBusy(false);
     }
   };
-  const visible = data.items.filter((item) =>
-    `${item.user_email || ""} ${item.filename}`
-      .toLowerCase()
-      .includes(search.toLowerCase()),
-  );
+  const visible = data.items;
   const toggle = (key) =>
     setSelected((prev) => {
       const next = new Set(prev);
@@ -288,71 +268,23 @@ export default function Credentials() {
   const filterCount = [status, tier, cooldown, errorCode].filter(
     (value) => value !== "all",
   ).length;
-  const stats = [
-    {
-      label: "全部凭证",
-      value: data.stats.total,
-      icon: KeyRound,
-      caption: "已导入的全部凭证",
-      style: "",
-    },
-    {
-      label: "正常凭证",
-      value: data.stats.normal,
-      icon: ShieldCheck,
-      caption: "无异常状态的凭证",
-      style: "stat-healthy",
-    },
-    {
-      label: "异常凭证",
-      value: data.stats.abnormal,
-      icon: AlertCircle,
-      caption: "需要检查或重新授权",
-      style: "stat-warning",
-    },
-    {
-      label: "筛选结果",
-      value: data.total,
-      icon: CheckCircle2,
-      caption: "当前筛选条件下的凭证",
-      style: "stat-purple",
-    },
-  ];
+  const reset = (value = "all") => {
+    setSearch(""); setTerm(""); setStatus(value); setTier("all"); setCooldown("all"); setErrorCode("all"); setPage(1);
+  };
+
   return (
-    <div className="space-y-5">
-      <div className="stats-grid">
-        {stats.map(({ label, value, icon: Icon, caption, style }) => (
-          <section className={`stat-card ${style}`} key={label}>
-            <div className="stat-top">
-              <span>{label}</span>
-              <span className="stat-icon">
-                <Icon size={17} strokeWidth={1.7} />
-              </span>
-            </div>
-            <div className="stat-value">
-              {value === undefined ? "—" : value.toLocaleString()}
-            </div>
-            <div className="stat-caption">{caption}</div>
-          </section>
-        ))}
+    <div className="space-y-4">
+      <AccountLoad data={concurrency} error={loadError}/>
+      <div className="account-summary card">
+        {[["all","全部账号","total"],["normal","正常","normal"],["abnormal","待检查","abnormal"]].map(([value,label,key]) =>
+          <button key={key} aria-pressed={value === status} onClick={() => reset(value)}>
+            <span>{label}</span><strong>{number(data.stats[key])}</strong>
+          </button>)}
+        <div className="account-health">
+          <div className="quota-track"><span style={{width: (data.stats.total ? 100 * data.stats.normal / data.stats.total : 0) + "%"}}/></div>
+          {data.stats.total ? (100 * data.stats.normal / data.stats.total).toFixed(1) + "% 正常" : "—"}
+        </div>
       </div>
-      <section className="card account-concurrency" aria-label="AN 实时负载">
-        <div className="concurrency-stat">
-          <Activity size={17} className="text-emerald-400" />
-          <span>总并发</span>
-          <strong>{concurrency?.active.toLocaleString() ?? "—"}</strong>
-        </div>
-        <div className="concurrency-stat">
-          <Clock3 size={17} className="text-amber-400" />
-          <span>总排队</span>
-          <strong>{concurrency?.queued.toLocaleString() ?? "—"}</strong>
-        </div>
-        <div className="concurrency-stat">
-          <SlidersHorizontal size={17} className="text-indigo-400" />
-          <span>单账号上限</span>
-          <strong>{concurrency?.limit ?? "—"}</strong>
-        </div>
-      </section>
       <QuotaSummary />
       {notice && (
         <div
@@ -368,7 +300,7 @@ export default function Credentials() {
       )}
       <div className="flex items-center justify-between gap-3 pt-3">
         <h2 className="section-title">
-          凭证列表{" "}
+          账号列表{" "}
           <span className="ml-2 text-gray-500 text-xs font-normal">
             {data.total.toLocaleString()}
           </span>
@@ -396,8 +328,8 @@ export default function Credentials() {
         <label className="search-field flex-1">
           <Search size={16} />
           <input
-            aria-label="搜索当前页凭证"
-            placeholder="搜索当前页邮箱或文件名"
+            aria-label="搜索全部凭证"
+            placeholder="搜索全部账号的邮箱或文件名"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
@@ -411,6 +343,7 @@ export default function Credentials() {
           <SlidersHorizontal size={17} />
           筛选{filterCount > 0 && <span>{filterCount}</span>}
         </button>
+        {(filterCount > 0 || search) && <button className="quiet-link" onClick={() => reset()}>清除筛选</button>}
         <div className={`filter-options ${filtersOpen ? "is-open" : ""}`}>
           <Choices
             label="状态"
@@ -520,7 +453,7 @@ export default function Credentials() {
               </th>
               <th>凭证</th>
               <th>订阅</th>
-              <th>状态</th>
+              <th>状态 / 并发</th>
               <th>最近成功</th>
               <th className="!text-right">操作</th>
             </tr>
@@ -530,7 +463,7 @@ export default function Credentials() {
               const cooling = Object.values(item.model_cooldowns || {}).some(
                 (until) => until > now,
               );
-              const abnormal = item.disabled || !!item.error_codes?.length;
+              const abnormal = item.disabled || cooling || !!item.error_codes?.length;
               const [active, queued] = concurrency?.accounts[item.filename] ?? [0, 0];
               return (
                 <tr
@@ -594,9 +527,9 @@ export default function Credentials() {
                         className={`inline-flex items-center gap-1.5 text-xs ${item.disabled ? "text-red-400" : abnormal ? "text-amber-400" : "text-emerald-400"}`}
                       >
                         <span className="h-1.5 w-1.5 rounded-full bg-current" />
-                        {item.disabled ? "已停用" : abnormal ? "异常" : "正常"}
+                        {item.disabled ? "已停用" : item.error_codes?.length ? "异常 " + item.error_codes.join("/") : cooling ? "部分冷却" : "正常"}
                       </span>
-                      {cooling && (
+                      {cooling && (item.disabled || !!item.error_codes?.length) && (
                         <div className="flex items-center gap-1 text-[10px] text-blue-400">
                           <Snowflake size={11} />
                           冷却中
@@ -737,9 +670,7 @@ export default function Credentials() {
             )}
             <span>{loading ? "正在加载凭证" : filterCount || search ? "没有匹配的凭证" : "还没有凭证，可以授权登录或批量导入"}</span>
             {!loading && (filterCount > 0 || search) && (
-              <button className="btn btn-secondary" onClick={() => {
-                setSearch(""); setStatus("all"); setTier("all"); setCooldown("all"); setErrorCode("all"); setPage(1);
-              }}>清除筛选</button>
+              <button className="btn btn-secondary" onClick={() => reset()}>清除筛选</button>
             )}
           </div>
         )}

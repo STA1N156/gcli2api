@@ -396,7 +396,8 @@ async def upload_credentials_common(
 
 async def get_creds_status_common(
     offset: int, limit: int, status_filter: str, mode: str = "antigravity",
-    error_code_filter: str = None, cooldown_filter: str = None, preview_filter: str = None, tier_filter: str = None
+    error_code_filter: str = None, cooldown_filter: str = None, preview_filter: str = None, tier_filter: str = None,
+    search: str = "",
 ) -> JSONResponse:
     """获取凭证文件状态的通用函数"""
     mode = validate_mode(mode)
@@ -432,7 +433,8 @@ async def get_creds_status_common(
         error_code_filter=error_code_filter if error_code_filter and error_code_filter != "all" else None,
         cooldown_filter=cooldown_filter if cooldown_filter and cooldown_filter != "all" else None,
         preview_filter=preview_filter if preview_filter and preview_filter != "all" else None,
-        tier_filter=tier_filter if tier_filter and tier_filter != "all" else None
+        tier_filter=tier_filter if tier_filter and tier_filter != "all" else None,
+        search=search.strip().casefold(),
     )
 
     creds_list = []
@@ -826,6 +828,7 @@ async def get_creds_status(
     cooldown_filter: str = "all",
     preview_filter: str = "all",
     tier_filter: str = "all",
+    search: str = "",
     mode: str = "antigravity"
 ):
     """
@@ -851,7 +854,7 @@ async def get_creds_status(
             error_code_filter=error_code_filter,
             cooldown_filter=cooldown_filter,
             preview_filter=preview_filter,
-            tier_filter=tier_filter
+            tier_filter=tier_filter, search=search
         )
     except HTTPException:
         raise

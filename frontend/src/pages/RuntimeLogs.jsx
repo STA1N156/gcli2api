@@ -7,6 +7,11 @@ import { getBasePath } from "../basePath";
 export default function RuntimeLogs() {
   const [lines, setLines] = useState([]);
   const [connected, setConnected] = useState(false);
+  const [follow, setFollow] = useState(true);
+  const output = useRef(null);
+  useEffect(() => {
+    if (follow && output.current) output.current.scrollTop = output.current.scrollHeight;
+  }, [lines, follow]);
   const [message, setMessage] = useState("");
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("all");
@@ -21,6 +26,16 @@ export default function RuntimeLogs() {
       socket.current?.close();
     };
   }, []);
+  useEffect(() => {
+    if (!capture.active) return;
+    const timer = setInterval(async () => {
+      try {
+        const {data} = await api.get("/config/request-capture/status");
+        setCapture(data.status);
+      } catch (err) { setMessage(errorText(err)); }
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [capture.active]);
   const connect = () => {
     if (socket.current && socket.current.readyState < 2) return;
     setMessage("");
@@ -70,7 +85,7 @@ export default function RuntimeLogs() {
   };
   const keyword = query.trim().toLowerCase();
   const shown = lines.filter(line =>
-    (filter === "all" || line.includes(filter)) && line.toLowerCase().includes(keyword)
+    (filter === "all" || (filter === "WARNING" ? /\bWARN(?:ING)?\b/i.test(line) : line.toUpperCase().includes(filter))) && line.toLowerCase().includes(keyword)
   );
   return (
     <div className="space-y-5">
@@ -109,16 +124,17 @@ export default function RuntimeLogs() {
           {message}
         </div>
       )}
-      <div className="rounded-xl border border-dark-700 bg-[#0b0e16] overflow-hidden">
+      <div className="console">
         <div className="flex items-center gap-2 border-b border-dark-700 px-4 py-3 text-xs text-gray-500">
           <Terminal size={14} />
           <span>运行日志</span>
+          <label className="flex items-center gap-2"><input type="checkbox" checked={follow} onChange={e => setFollow(e.target.checked)}/>跟随最新</label>
           <span className="ml-auto">
             {connected ? "已连接" : "未连接"} · {shown.length} / {lines.length} 行
           </span>
         </div>
-        <pre className="p-5 h-[440px] overflow-auto text-[11px] leading-7 text-gray-400 whitespace-pre-wrap break-all">
-          {shown.length ? shown.join("\n") : lines.length ? "没有匹配的日志。" : connected ? "等待新日志…" : "点击连接日志流查看记录。"}
+        <pre ref={output}>
+          {shown.length ? shown.map((line, index) => <span key={index} className={/\bERROR\b/i.test(line) ? "error" : /\bWARN(?:ING)?\b/i.test(line) ? "warning" : ""}>{line}{"\n"}</span>) : lines.length ? "没有匹配的日志。" : connected ? "等待新日志…" : "连接日志流后在此查看。"}
         </pre>
       </div>
       <section className="card">
@@ -126,7 +142,7 @@ export default function RuntimeLogs() {
           <div>
             <h2 className="section-title">请求体排查</h2>
             <p className="config-note mt-2">
-              手动捕捉 3 个 HTTP 400 请求，保留现有排查功能。
+              捕捉接下来的 3 个 HTTP 400 请求。
             </p>
           </div>
           <div className="toolbar">

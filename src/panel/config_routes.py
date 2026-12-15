@@ -122,6 +122,7 @@ async def get_config(token: str = Depends(verify_panel_token)):
         current_config["vertex_max_retry_credentials"] = await config.get_vertex_max_retry_credentials()
         current_config["vertex_retries_per_key"] = await config.get_vertex_retries_per_key()
         current_config["vertex_429_backoff_step"] = await config.get_vertex_429_backoff_step()
+        current_config.setdefault("vertex_429_gentle_retry", False)
         current_config.setdefault(LIMIT_KEY, DEFAULT_LIMIT)
 
         return JSONResponse(content={"config": current_config, "env_locked": list(env_locked_keys)})
@@ -139,7 +140,6 @@ async def save_config(request: ConfigSaveRequest, token: str = Depends(verify_pa
         new_config = request.config
 
         log.debug(f"收到的配置数据: {list(new_config.keys())}")
-        log.debug(f"收到的password值: {new_config.get('password', 'NOT_FOUND')}")
 
         # 验证配置项
         for key in list(new_config):
@@ -170,6 +170,9 @@ async def save_config(request: ConfigSaveRequest, token: str = Depends(verify_pa
             step = new_config["vertex_429_backoff_step"]
             if type(step) not in (int, float) or not 0 <= step <= 10:
                 raise HTTPException(status_code=400, detail="Vertex 429 等待增量须在 0–10 秒之间")
+
+        if "vertex_429_gentle_retry" in new_config and type(new_config["vertex_429_gentle_retry"]) is not bool:
+            raise HTTPException(400, "Vertex 429 退避开关必须是布尔值")
 
         if "credential_retry_limit_enabled" in new_config:
             if not isinstance(new_config["credential_retry_limit_enabled"], bool):
@@ -269,8 +272,6 @@ async def save_config(request: ConfigSaveRequest, token: str = Depends(verify_pa
         for key, value in new_config.items():
             if key != LIMIT_KEY and key not in env_locked_keys and not key.startswith(VERTEX_KEY_PREFIX):
                 await storage_adapter.set_config(key, value)
-                if key in ("password", "api_password", "panel_password"):
-                    log.debug(f"设置{key}字段为: {value}")
 
         # 重新加载配置缓存（关键！）
         await config.reload_config()
@@ -282,14 +283,6 @@ async def save_config(request: ConfigSaveRequest, token: str = Depends(verify_pa
                 await keepalive_service.restart()
             except Exception as e:
                 log.warning(f"重启保活服务失败: {e}")
-
-        # 验证保存后的结果
-        test_api_password = await config.get_api_password()
-        test_panel_password = await config.get_panel_password()
-        test_password = await config.get_server_password()
-        log.debug(f"保存后立即读取的API密码: {test_api_password}")
-        log.debug(f"保存后立即读取的面板密码: {test_panel_password}")
-        log.debug(f"保存后立即读取的通用密码: {test_password}")
 
         # 构建响应消息
         response_data = {

@@ -5,20 +5,13 @@ export default {
   theme: {
     extend: {
       colors: {
-        gray: { 400: "#a5adbf", 500: "#8992a8" },
-        dark: {
-          50: "#f8fafc",
-          100: "#f1f5f9",
-          200: "#e2e8f0",
-          300: "#cbd5e1",
-          400: "#94a3b8",
-          500: "#64748b",
-          600: "#41485c",
-          700: "#2a2f3e",
-          800: "#1c2130",
-          900: "#151923",
-          950: "#10131c",
-        },
+        gray: { 100: "var(--ink)", 200: "var(--ink)", 300: "var(--text)", 400: "var(--muted)", 500: "var(--muted)" },
+        dark: { 500: "var(--muted)", 600: "var(--outline)", 700: "rgb(var(--line) / <alpha-value>)",
+          800: "var(--soft)", 900: "rgb(var(--surface) / <alpha-value>)", 950: "var(--page)" },
+        purple: { 300: "var(--accent)", 400: "var(--accent)", 500: "rgb(var(--primary) / <alpha-value>)" },
+        red: { 300: "var(--red)", 400: "var(--red)" },
+        emerald: { 300: "var(--accent)", 400: "var(--accent)" },
+        green: { 400: "var(--accent)" }, amber: { 400: "var(--amber)" }, blue: { 400: "var(--blue)" },
       },
     },
   },

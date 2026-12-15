@@ -26,7 +26,8 @@ let settings = {
   vertex_max_retry_credentials: 5,
   vertex_retries_per_key: 0,
   vertex_429_backoff_step: 0.5,
-  credential_retry_interval: 0.1,
+  vertex_429_gentle_retry: false,
+  credential_retry_interval: 0.5,
   session_affinity_enabled: true,
   session_affinity_ttl_seconds: 3600,
   return_thoughts_to_frontend: true,
@@ -60,6 +61,32 @@ const summary = {
   ),
 };
 let capture = { active: false, captured_count: 0, target_count: 3 };
+const models = ["gemini-4-argon","gemini-4-hydrogen","gemini-4-neon","gemini-3.8-flash","gemini-4-carbon","gemini-3.7-flash","gemini-3.5-flash","gemini-3.1-pro-preview"];
+let keys = Array.from({length:86}, (_,i) => ({
+  id: String(i), suffix: String(1100+i), project_id:i < 84 ? "sample-" + (i+1) : "", has_proxy:i % 12 === 0,
+}));
+let safety_filters = {};
+const pool = { enabled:true, interval_seconds:90, current_index:86, next_at:now+73, total:320, rotations:405, rounds:1 };
+function usage(minutes) {
+  const time = Math.floor(Date.now()/1000);
+  const step = minutes === 1440 ? 30 : 1;
+  const start = (Math.floor(time/60) - minutes + 1) * 60;
+  const rows = models.slice(0,5).flatMap((model,index) =>
+    Array.from({length: minutes/step}, (_, bucket) => {
+      const n = bucket + Math.floor(start/60/step);
+      const volume = 1.1 + Math.sin(n/5)*.31 + Math.sin(n/1.8)*.14 + .11*Math.cos(n*3);
+      const requests = Math.round(step * volume * [71,48,38,25,11][index]);
+      const final_429 = Math.round(requests * (.03 + (.5+.5*Math.sin(n/4 + index/3))**4 * [.48,.28,.14,.08,.1][index]));
+      const recovered = Math.round((requests - final_429) * (.08+.05*Math.cos(n/3)));
+      const throttled = final_429 * 3 + recovered;
+      const quota = Math.floor(throttled*.14);
+      const exhausted = Math.floor(throttled*.81);
+      return {bucket, model, requests, succeeded:requests-final_429-Math.floor(requests*.018),
+        final_429, attempts:requests+throttled-final_429, throttled, quota, exhausted, recovered};
+    }));
+  const outcomes = models.slice(0,5).map((model,i) => ({model, seen:80, ok:70+i, limited:36-i*4, mixed:26-i*3, denied:0}));
+  return {minutes,step,start,time,rows,outcomes};
+}
 
 export async function respond(config) {
   await new Promise((resolve) => setTimeout(resolve, 140));
@@ -93,6 +120,35 @@ export async function respond(config) {
       has_update: false,
     });
   if (path === "/auth/login") return result({ token: "preview-only" });
+  if (path === "/vertex/usage") return result(usage(Number(params.minutes)));
+  if (path.startsWith("/vertex/keys")) {
+    const id = path.split("/").pop();
+    if (config.method === "post") return fail("示例模式不保存真实密钥");
+    if (config.method === "delete") keys = keys.filter(item => item.id !== id);
+    if (config.method === "patch") keys = keys.map(item => item.id === id ? {...item, project_id:body.project_id} : item);
+    return result({keys,models:models.flatMap(model => ["vertex/"+model, "流式抗截断/"+model]),safety_filters});
+  }
+  if (path === "/vertex/safety-settings") {
+    safety_filters = body;
+    return result({safety_filters});
+  }
+  if (path.startsWith("/vertex/proxy-pool")) {
+    if (path.endsWith("/import")) return fail("示例模式不导入真实代理");
+    if (config.method === "put") Object.assign(pool,body);
+    const server_time = Date.now()/1000;
+    if (pool.enabled && (path.endsWith("/rotate") || pool.next_at <= server_time)) {
+      pool.current_index = pool.current_index % pool.total + 1;
+      pool.next_at = server_time + pool.interval_seconds;
+      pool.rotations++;
+    }
+    const stats = id => ({attempts:200, successes:198-id%60, throttled:id%60, connection_errors:2, avg_response_ms:850+id});
+    const page = Number(params.page || 1);
+    return result({...pool,server_time,counts:{healthy:304,failed:16},current_stats:stats(pool.current_index),
+      items:Array.from({length: Math.min(50,pool.total-(page-1)*50)}, (_,i) => {
+        const id = (page-1)*50+i+1;
+        return {id,address:"http://node-"+id+".example:8080",latency_ms:89+id,status:id%20?"healthy":"failed",stats:stats(id)};
+      })});
+  }
   if (path.startsWith("/auth/")) return fail("本地预览不发起真实 OAuth 授权。");
   if (path === "/config/get")
     return result({ config: { ...settings }, env_locked: ["host", "port"] });
@@ -113,14 +169,17 @@ export async function respond(config) {
   if (path === "/creds/concurrency")
     return result({
       limit: settings.antigravity_account_concurrency,
-      active: 5,
-      queued: 3,
-      accounts: { [items[0]?.filename]: [3, 3], [items[1]?.filename]: [2, 0] },
+      active: 24 * settings.antigravity_account_concurrency + 56,
+      queued: 7,
+      queued_models: {"gemini-4-argon": {queued:5, max_candidates:18}, "gemini-4-carbon": {queued:2, max_candidates:6}},
+      accounts: Object.fromEntries(items.filter(item => !item.disabled).slice(0,80).map((item,i) =>
+        [item.filename,[i<24 ? settings.antigravity_account_concurrency : 1, i===0 ? 5 : i===1 ? 2 : 0]])),
     });
   if (path === "/creds/status") {
-    const abnormal = (item) => item.disabled || item.error_codes.length > 0;
+    const abnormal = (item) => item.disabled || item.error_codes.length > 0 || Object.values(item.model_cooldowns).some(t => t > Date.now()/1000);
     const filtered = items.filter(
       (item) =>
+        (!params.search || (item.user_email+" "+item.filename).includes(params.search.toLowerCase())) &&
         (params.status_filter === "normal"
           ? !abnormal(item)
           : ["abnormal", "claude_abnormal", "gemini_abnormal"].includes(

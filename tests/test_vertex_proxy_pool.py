@@ -158,11 +158,42 @@ class ProxyPoolTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(state["current_stats"]["attempts"], 0)
         self.assertIsNone(state["current_stats"]["avg_response_ms"])
 
+    async def test_high_429_rate_locks_proxy_across_workers_and_skips_it(self):
+        other = VertexProxyPool(self.pool.path)
+        self.pool._probe = AsyncMock(return_value=(True, 10, ""))
+        self.assertTrue(await self.pool._claim())
+        await self.pool._rotate()
+        await self.pool.refresh()
+        url = self.pool.state["current_url"]
+        for _ in range(90):
+            self.pool._record_attempt(url, 429, 10)
+            other._record_attempt(url, 429, 10)
+        for _ in range(10):
+            self.pool._record_attempt(url, 200, 10)
+            other._record_attempt(url, 200, 10)
+        await asyncio.gather(self.pool._stats_task, other._stats_task)
+        self.assertEqual((await self.pool.status())["items"][0]["status"], "healthy")
+
+        other._record_attempt(url, 429, 10)
+        await other._stats_task
+        state = await self.pool.status()
+        self.assertEqual(state["items"][0]["status"], "blocked")
+        self.assertEqual(state["items"][0]["stats"]["attempts"], 201)
+        self.assertIsNone(state["current_index"])
+
+        for expected in (2, 3, 2):
+            self.assertTrue(await self.pool._claim())
+            await self.pool._rotate()
+            self.assertEqual((await self.pool.status())["current_index"], expected)
+            await self.pool.rotate()
+        await other.stop()
+
     async def test_429_waits_increase_and_respect_retry_after(self):
         async def upstream(request):
             headers = {"Retry-After": "4"} if len(calls) == 2 else {}
             calls.append(request)
-            return httpx.Response(429, headers=headers, json={"error": {"message": "Resource exhausted"}})
+            details = [{"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "3.5s"}] if len(calls) == 7 else []
+            return httpx.Response(429, headers=headers, json={"error": {"message": "Resource exhausted", "details": details}})
 
         calls = []
         proxy = "http://user:pass@one.test:8001"
@@ -176,15 +207,40 @@ class ProxyPoolTests(unittest.IsolatedAsyncioTestCase):
             get_vertex_retries_per_key=AsyncMock(return_value=0),
             get_credential_retry_interval=AsyncMock(return_value=.5),
             get_vertex_429_backoff_step=AsyncMock(return_value=.5),
+            get_config_value=AsyncMock(return_value=False),
             get_return_thoughts_to_frontend=AsyncMock(return_value=False),
             get_proxy_config=AsyncMock(return_value=None), get_safety_filters=AsyncMock(return_value={}),
         ), patch("src.api.vertex.asyncio.sleep", new_callable=AsyncMock) as sleep:
             result = await vertex.non_stream_request(body)
+            self.assertEqual(result.status_code, 429)
+            self.assertEqual(len(calls), 5)
+            self.assertEqual(sleep.await_args_list, [call(.5), call(1), call(4), call(2)])
+            vertex.get_config_value.return_value = True
+            sleep.reset_mock()
+            with patch("src.api.vertex.uniform", return_value=.25):
+                result = await vertex.non_stream_request(body)
         self.assertEqual(result.status_code, 429)
-        self.assertEqual(len(calls), 5)
-        self.assertEqual(sleep.await_args_list, [call(.5), call(1), call(4), call(2)])
+        self.assertEqual(len(calls), 8)
+        self.assertEqual(sleep.await_args_list, [call(1.25), call(3.75)])
         await self.pool.stop()
-        self.assertEqual((await self.pool.status())["items"][0]["stats"]["throttled"], 5)
+        self.assertEqual((await self.pool.status())["items"][0]["stats"]["throttled"], 8)
+        row, = (await self.pool.usage(15))["rows"]
+        self.assertEqual((row["requests"], row["final_429"], row["attempts"], row["exhausted"]), (2, 2, 8, 8))
+
+    async def test_usage_merges_workers_and_separates_recovery_from_failure(self):
+        other = VertexProxyPool(self.pool.path)
+        self.pool.observe_key("model", "one", 200)
+        other.observe_key("model", "one", 429)
+        other.observe_key("model", "two", 403)
+        self.pool.record_usage("model", 200, 2, 1, 1, 0)
+        other.record_usage("model", 429, 3, 3, 0, 3)
+        await asyncio.gather(self.pool.stop(), other.stop())
+        row, = (await self.pool.usage(1440))["rows"]
+        self.assertEqual((row["requests"], row["succeeded"], row["recovered"], row["final_429"]), (2, 1, 1, 1))
+        self.assertEqual((row["attempts"], row["throttled"], row["quota"], row["exhausted"]), (5, 4, 1, 3))
+        self.assertEqual((await self.pool.usage(15))["outcomes"], [
+            {"model": "model", "seen": 2, "ok": 1, "limited": 1, "mixed": 1, "denied": 1},
+        ])
 
 
 if __name__ == "__main__":

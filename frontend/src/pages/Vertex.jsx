@@ -26,6 +26,7 @@ export default function Vertex() {
   const [query, setQuery] = useState("");
   const [keyPage, setKeyPage] = useState(1);
   const [modelMode, setModelMode] = useState("vertex/");
+  const [missingOnly, setMissingOnly] = useState(false);
   const [copied, setCopied] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -84,8 +85,10 @@ export default function Vertex() {
   }
 
   const term = query.trim().toLowerCase();
-  const matches = keysOpen ? (data?.keys || []).filter(item =>
-    !term || item.suffix.toLowerCase().includes(term) || item.project_id?.toLowerCase().includes(term)
+  const keys = data?.keys || [];
+  const missing = keys.filter(item => !item.project_id).length;
+  const matches = keysOpen ? keys.filter(item =>
+    (!missingOnly || !item.project_id) && (!term || item.suffix.toLowerCase().includes(term) || item.project_id?.toLowerCase().includes(term))
   ) : [];
   const pages = Math.max(1, Math.ceil(matches.length / 25));
   const page = Math.min(keyPage, pages);
@@ -101,6 +104,12 @@ export default function Vertex() {
   return (
     <div className="vertex-layout">
       {error && <div role="alert" className="notice notice-error">{error}</div>}
+      {data && <div className="card metric-grid">
+        <div><span>已保存 Key</span><strong>{keys.length.toLocaleString()}</strong></div>
+        <div><span>独立项目</span><strong>{new Set(keys.map(item => item.project_id).filter(Boolean)).size.toLocaleString()}</strong></div>
+        <div><span>缺少项目 ID</span><strong className={missing ? "tone-amber" : ""}>{missing}</strong></div>
+        <div><span>基础模型</span><strong>{data.models.filter(model => model.startsWith("vertex/")).length}</strong></div>
+      </div>}
       <section className="card vertex-credentials grid gap-4">
         <h2 className="section-title">添加 Vertex Key</h2>
         <form onSubmit={addKey} className="grid gap-2">
@@ -141,9 +150,11 @@ export default function Vertex() {
               已保存的 Key（{data.keys.length}）
               <ChevronDown size={16} className={keysOpen ? "rotate-180" : ""} aria-hidden="true" />
             </button>
-            {keysOpen && <input className="input my-2" type="search" aria-label="搜索已保存的 Key"
+            {keysOpen && <div className="flex flex-wrap items-center gap-3 my-3"><input className="input flex-1 min-w-[12rem]" type="search" aria-label="搜索已保存的 Key"
               placeholder="搜索项目 ID 或 Key 末四位" value={query}
-              onChange={event => { setQuery(event.target.value); setKeyPage(1); }} />}
+              onChange={event => { setQuery(event.target.value); setKeyPage(1); }} />
+              <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={missingOnly}
+                onChange={e => {setMissingOnly(e.target.checked); setKeyPage(1);}}/>缺少项目 ID</label></div>}
             <ul id="vertex-key-list" hidden={!keysOpen} className="divide-y divide-dark-700">
               {keysOpen && matches.slice((page - 1) * 25, page * 25).map(({ id, suffix, project_id, has_proxy }) => (
                 <li key={id} className="flex flex-wrap items-center gap-2 py-2">
@@ -209,9 +220,9 @@ export default function Vertex() {
         ) : <p className="text-gray-500">{data ? "尚未添加 Key" : error ? "读取 Key 失败" : "正在加载"}</p>}
       </section>
       <section className="card grid gap-3">
-        <h2 className="font-medium">安全过滤</h2>
-        <p className="text-gray-500">开启后拦截对应类别的中等及以上风险。设置即时保存。</p>
-        <ul className="grid gap-x-5 gap-y-3 sm:grid-cols-2">
+        <h2 className="section-title">安全过滤</h2>
+        <p className="page-note">拦截中等及以上风险，修改即时生效。</p>
+        <ul className="safety-list">
           {safetyFilters.map(([category, label]) => {
             const enabled = data?.safety_filters?.[category] === true;
             return (
@@ -236,7 +247,6 @@ export default function Vertex() {
             {["vertex/", "流式抗截断/"].map(prefix => <button key={prefix} aria-pressed={prefix === modelMode}
               onClick={() => setModelMode(prefix)}>{prefix === "vertex/" ? "普通生成" : "流式抗截断"}</button>)}
           </div>
-          <p className="text-gray-500">模型访问权限由 Google Cloud 按 Key 校验。</p>
           <ul className="model-list">
             {data.models.filter(model => model.startsWith(modelMode)).sort(compareModelNames).map(model => (
               <li key={model}><code>{model}</code>

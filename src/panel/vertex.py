@@ -18,6 +18,7 @@ from src.api.vertex import (
 )
 from src.storage_adapter import get_storage_adapter
 from src.utils import verify_panel_token
+from src.vertex_proxy_pool import vertex_proxy_pool
 
 
 router = APIRouter(prefix="/vertex", dependencies=[Depends(verify_panel_token)])
@@ -30,6 +31,13 @@ class ProjectInput(BaseModel):
 
 class KeyInput(ProjectInput):
     key: SecretStr
+
+
+@router.get("/usage")
+async def usage(minutes: int = 60):
+    if minutes not in (15, 60, 1440):
+        raise HTTPException(400, "统计时段须为 15、60 或 1440 分钟")
+    return await vertex_proxy_pool.usage(minutes)
 
 
 @router.get("/keys")

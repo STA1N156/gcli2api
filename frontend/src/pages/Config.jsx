@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Check, Eye, EyeOff, Loader2, LockKeyhole, Save } from "lucide-react";
+import { Check, Eye, EyeOff, Loader2, LockKeyhole, Save, Search } from "lucide-react";
 import api, { errorText } from "../api";
 
 // These are the settings supported by this fork, not the removed upstream policies.
@@ -33,7 +33,7 @@ const groups = [
         "vertex_max_retry_credentials",
         "Vertex 最多尝试 Key 数",
         "number",
-        "含首次请求，默认 5。设为 1 时只尝试一把 Key。",
+        "含首次请求，默认 5。连续 429 时也受降低重试频率开关限制。",
         1,
       ],
       [
@@ -51,6 +51,12 @@ const groups = [
         0.01,
         10,
         0.01,
+      ],
+      [
+        "vertex_429_gentle_retry",
+        "Vertex 429 降低重试频率",
+        "bool",
+        "遇到 429 最多重试两次，至少等待 1 秒、2 秒，随机再等最多 0.5 秒。优先遵守上游要求的更长等待。",
       ],
       [
         "vertex_429_backoff_step",
@@ -149,6 +155,10 @@ export default function Config() {
   const [config, setConfig] = useState({});
   const [locked, setLocked] = useState([]);
   const [group, setGroup] = useState(0);
+  const [query, setQuery] = useState("");
+  const term = query.trim().toLowerCase();
+  const shown = term ? groups.flatMap(item => item.fields).filter(([key, label, , note]) =>
+    (label + key + note).toLowerCase().includes(term)) : groups[group].fields;
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [visible, setVisible] = useState({});
@@ -223,24 +233,26 @@ export default function Config() {
       )}
       <div className="config-layout">
         <nav className="config-nav" aria-label="配置分类">
+          <label className="search-field"><Search size={15}/><input aria-label="搜索配置" type="search" value={query} placeholder="搜索设置" onChange={e => setQuery(e.target.value)}/></label>
           {groups.map((item, index) => (
             <button
               key={item.title}
-              className={index === group ? "active" : ""}
-              aria-current={index === group ? "true" : undefined}
-              onClick={() => setGroup(index)}
+              className={!term && index === group ? "active" : ""}
+              aria-current={!term && index === group ? "true" : undefined}
+              onClick={() => {setGroup(index); setQuery("");}}
             >
               {item.title}
               {item.fields.some(([key]) => changed.includes(key)) && <span aria-label="有未保存的更改" className="config-dirty-dot" />}
             </button>
           ))}
         </nav>
-        <div className="card !px-6 !pb-0">
-          <h2 className="section-title">{groups[group].title}</h2>
-          <p className="config-note mt-2">{groups[group].note}</p>
-          {groups[group].fields.map(
+        <div className="card config-fields">
+          <h2 className="section-title">{term ? "匹配设置 · " + shown.length : groups[group].title}</h2>
+          {!term && <p className="config-note mt-2">{groups[group].note}</p>}
+          {!shown.length && <div className="empty-state">没有匹配项</div>}
+          {shown.map(
             ([key, label, type, note, min, max, step]) => (
-              <div className="config-field" key={key}>
+              <div className={"config-field" + (changed.includes(key) ? " dirty" : "")} key={key}>
                 <div>
                   <label htmlFor={`field-${key}`} className="config-label">
                     {label}
@@ -318,7 +330,7 @@ export default function Config() {
           )}
         </div>
       </div>
-      <div className="config-save-bar flex items-center justify-end gap-4 sticky bottom-4 p-3 rounded-xl border border-dark-700 bg-dark-900/95 backdrop-blur">
+      <div className="config-save-bar">
         <span className="text-xs text-gray-500">
           {changed.length ? `${changed.length} 项未保存` : "没有未保存的更改"}
         </span>

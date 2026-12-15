@@ -3,7 +3,7 @@ import { ArrowRight, CheckCircle2, Clock3, FileUp, Loader2, Pause, Play, Refresh
 import api, { errorText } from "../api";
 
 const endpoint = "/vertex/proxy-pool";
-const names = { pending: "待检查", healthy: "连通", failed: "异常" };
+const names = { pending: "待检查", healthy: "连通", failed: "异常", blocked: "已锁定" };
 const rate = (count, total) => total ? `${(100 * count / total).toFixed(1)}%` : "—";
 const latency = ms => ms == null ? "—" : ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(2)} s`;
 
@@ -12,19 +12,29 @@ export default function VertexProxyPool() {
   const [page, setPage] = useState(1);
   const [text, setText] = useState("");
   const [replace, setReplace] = useState(false);
+  const [importing, setImporting] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [now, setNow] = useState(Date.now() / 1000);
   const [interval, setIntervalSeconds] = useState(null);
   const fileInput = useRef(null);
+  const locate = useRef(false);
   const clockOffset = useRef(0);
+
+  useEffect(() => {
+    if (locate.current && data?.page === page) {
+      document.getElementById("proxy-current")?.scrollIntoView({block: "center"});
+      locate.current = false;
+    }
+  }, [data, page]);
 
   useEffect(() => {
     let closed = false;
     const controller = new AbortController();
     let timer;
     async function load() {
+      if (document.hidden) { timer = setTimeout(load, 2000); return; }
       try {
         const { data } = await api.get(endpoint, { params: { page }, signal: controller.signal });
         if (!closed) {
@@ -67,6 +77,7 @@ export default function VertexProxyPool() {
     if (await action(() => api.post(`${endpoint}/import`, { text, replace }), result => `已导入 ${result.added} 条代理`)) {
       setText("");
       setReplace(false);
+      setImporting(false);
       setPage(1);
     }
   }
@@ -86,6 +97,7 @@ export default function VertexProxyPool() {
       <div className="proxy-pool-title">
         <div className={`proxy-pool-state ${running ? "is-live" : ""}`}><span />{running ? "自动轮换中" : "未启用"}</div>
         <div className="flex flex-wrap gap-2">
+          <button className="btn btn-secondary" aria-expanded={importing} onClick={() => setImporting(!importing)}><FileUp size={16}/>{importing ? "收起导入" : "导入代理"}</button>
           <button className="btn btn-secondary" disabled={busy || !running} onClick={() => action(() => api.post(`${endpoint}/rotate`), "已安排轮换") }><RefreshCw size={16} />立即轮换</button>
           <button className="btn btn-primary" disabled={busy || !data || (!running && !data.total)} onClick={() => action(() => api.put(endpoint, { enabled: !running }), running ? "已关闭代理池" : "已启用代理池") }>
             {busy ? <Loader2 size={16} className="animate-spin" /> : running ? <Pause size={16} /> : <Play size={16} />}{running ? "关闭代理池" : "启用代理池"}
@@ -107,7 +119,7 @@ export default function VertexProxyPool() {
         <div><CheckCircle2 size={18} /><span>累计切换</span><strong>{data?.rotations || 0}<small> 次</small></strong></div>
       </div>
       <div className="proxy-pool-track"><span style={{ width: `${progress}%` }} /></div>
-      <div className="proxy-pool-track-note"><span>1 → {data?.total || "末尾"} → 1 · 已遍历 {data?.rounds || 0} 轮</span><span>{data?.checking ? `正在检查 #${data.checking}` : `异常 ${data?.counts.failed || 0} 条 · 自动跳过`}</span></div>
+      <div className="proxy-pool-track-note"><span>1 → {data?.total || "末尾"} → 1 · 已遍历 {data?.rounds || 0} 轮</span><span>{data?.checking ? `正在检查 #${data.checking}` : `异常 ${data?.counts.failed || 0} 条 · 锁定 ${data?.counts.blocked || 0} 条`}</span></div>
       {running && current && <div className="proxy-request-stats" aria-label="当前代理累计统计">
         <div>当前代理请求数<strong>{current.attempts.toLocaleString()}</strong></div>
         <div>HTTP 成功率<strong>{rate(current.successes, current.attempts)}</strong></div>
@@ -118,7 +130,7 @@ export default function VertexProxyPool() {
     </section>
 
     <div className="proxy-pool-columns">
-      <section className="card">
+      {(importing || data?.total === 0) && <section className="card">
         <h2 className="section-title">导入代理</h2>
         <form onSubmit={importList} className="grid gap-4 mt-4">
           <textarea className="input proxy-pool-input" aria-label="代理清单" value={text} onChange={event => setText(event.target.value)} spellCheck={false} autoComplete="off" maxLength={4000000} placeholder={"host:port:username:password\nhttp://username:password@host:port\nsocks5://username:password@host:port"} />
@@ -139,16 +151,21 @@ export default function VertexProxyPool() {
             <button className="btn btn-primary" disabled={busy || !text.trim()}>{busy ? "保存中…" : replace ? "替换列表" : "导入列表"}</button>
           </div>
         </form>
-      </section>
+      </section>}
 
       <section className="card proxy-pool-list">
-        <div className="flex items-center justify-between gap-2"><h2 className="section-title">代理队列</h2><span className="page-note">共 {data?.total || 0} 条</span></div>
+        <div className="section-bar"><h2 className="section-title">代理队列 <small>{data?.total || 0} 条</small></h2>
+          {running && data?.current_index && <button className="quiet-link" onClick={() => {
+            const target = Math.ceil(data.current_index / 50);
+            if (page === target) document.getElementById("proxy-current")?.scrollIntoView({block: "center"});
+            else { locate.current = true; setPage(target); }
+          }}>定位当前 #{data.current_index}</button>}</div>
         {!data ? <div className="empty-state"><Loader2 className="animate-spin" size={22} />正在加载…</div> : !data.items.length ? <div className="empty-state">暂无代理</div> : <>
           <div className="proxy-pool-table-wrap"><table className="proxy-pool-table"><thead><tr>
             <th>编号 / 地址</th><th>连接 / 探测</th><th>请求数</th><th>成功率</th><th>429 率</th>
             <th title="从发出请求到收到上游响应头的平均时间">平均响应</th>
           </tr></thead><tbody>
-            {data.items.map(item => <tr key={item.id} className={running && item.id === data.current_index ? "is-current" : ""}>
+            {data.items.map(item => <tr key={item.id} id={running && item.id === data.current_index ? "proxy-current" : undefined} className={running && item.id === data.current_index ? "is-current" : ""}>
               <td><span className="proxy-pool-number">#{item.id}</span>{item.id === data.current_index && running && <span className="proxy-pool-active">当前</span>}<code>{item.address}</code></td>
               <td><span className={`proxy-pool-health ${item.status}`}>{data.checking === item.id ? "检查中" : names[item.status]}</span><small>{item.error || latency(item.latency_ms)}</small></td>
               <td data-label="请求数">{item.stats?.attempts?.toLocaleString() ?? "—"}

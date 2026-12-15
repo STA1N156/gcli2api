@@ -579,7 +579,8 @@ class PSQLManager:
         error_code_filter: Optional[str] = None,
         cooldown_filter: Optional[str] = None,
         preview_filter: Optional[str] = None,
-        tier_filter: Optional[str] = None
+        tier_filter: Optional[str] = None,
+        search: str = "",
     ) -> Dict[str, Any]:
         """获取凭证的摘要信息，支持分页和状态筛选"""
         self._ensure_initialized()
@@ -683,6 +684,8 @@ class PSQLManager:
                     else:
                         summary["enable_credit"] = bool(row["enable_credit"]) if row["enable_credit"] is not None else False
 
+                    if search and search not in f"{summary['filename']} {summary['user_email'] or ''}".casefold():
+                        continue
                     summary["tier"] = normalize_subscription_tier(summary["tier"])
                     if tier_filter and tier_filter in SUBSCRIPTION_TIERS:
                         if summary["tier"] != tier_filter:
