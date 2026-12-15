@@ -3,8 +3,10 @@
 import asyncio
 import json
 import re
+import time
 from ast import literal_eval
 from contextlib import aclosing
+from email.utils import parsedate_to_datetime
 from itertools import count
 from random import randrange
 
@@ -18,6 +20,7 @@ from config import (
     get_empty_output_error_enabled,
     get_proxy_config,
     get_return_thoughts_to_frontend,
+    get_vertex_429_backoff_step,
     get_vertex_max_retry_credentials,
     get_vertex_retries_per_key,
 )
@@ -362,6 +365,18 @@ def _error(status: int, message: str, headers=None) -> JSONResponse:
     return JSONResponse({"error": {"code": status, "message": message}}, status, headers=headers)
 
 
+def _retry_after_seconds(value: str | None) -> float:
+    if not value:
+        return 0
+    value = value.strip()
+    try:
+        if value.isascii() and value.isdigit():
+            return float(value)
+        return max(0, parsedate_to_datetime(value).timestamp() - time.time())
+    except (TypeError, ValueError, OSError, OverflowError):
+        return 0
+
+
 async def _request(body: dict, streaming: bool, native: bool = False, *, collecting: bool = False):
     alias = body["model"]
     model, default_level = _model_and_level(alias)
@@ -388,19 +403,19 @@ async def _request(body: dict, streaming: bool, native: bool = False, *, collect
     remaining_keys = iter(attempt_keys)
     entry = next(remaining_keys)
     retries = 0
+    consecutive_429 = 0
+    backoff_step = await get_vertex_429_backoff_step()
     global_proxy = await get_proxy_config()
     timeout = httpx.Timeout(GENERATION_TIMEOUT_SECONDS, connect=10, pool=10)
     while entry is not None:
         key = entry["key"]
         endpoint = GLOBAL_ENDPOINT.format(project_id=entry["project_id"])
         try:
-            async with (
-                vertex_proxy_pool.get_client(entry.get("proxy_url") or global_proxy, timeout) as client,
-                client.stream(
-                    "POST", f"{endpoint}/{model}:{method}", json=payload, headers={"x-goog-api-key": key},
-                    params={"alt": "sse"} if streaming else None,
-                ) as response,
-            ):
+            async with vertex_proxy_pool.stream(
+                entry.get("proxy_url") or global_proxy, timeout, f"{endpoint}/{model}:{method}",
+                json=payload, headers={"x-goog-api-key": key},
+                params={"alt": "sse"} if streaming else None,
+            ) as response:
                 if not response.is_success:
                     status = response.status_code
                     retry_after = response.headers.get("Retry-After")
@@ -500,8 +515,19 @@ async def _request(body: dict, streaming: bool, native: bool = False, *, collect
         else:
             entry = next(remaining_keys, None)
             retries = 0
-        if entry is not None and retry_interval > 0:
-            await asyncio.sleep(retry_interval)
+        if entry is None:
+            break
+        delay = retry_interval
+        if status == 429:
+            delay += consecutive_429 * backoff_step
+            consecutive_429 += 1
+            delay = max(delay, _retry_after_seconds(retry_after))
+            if delay > GENERATION_TIMEOUT_SECONDS:
+                break
+        else:
+            consecutive_429 = 0
+        if delay > 0:
+            await asyncio.sleep(delay)
     yield result
 
 

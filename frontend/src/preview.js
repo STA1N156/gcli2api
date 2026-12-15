@@ -25,6 +25,7 @@ let settings = {
   max_retry_credentials: 15,
   vertex_max_retry_credentials: 5,
   vertex_retries_per_key: 0,
+  vertex_429_backoff_step: 0.5,
   credential_retry_interval: 0.1,
   session_affinity_enabled: true,
   session_affinity_ttl_seconds: 3600,

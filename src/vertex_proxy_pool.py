@@ -6,6 +6,7 @@ import os
 import sqlite3
 import time
 import uuid
+from collections import Counter, defaultdict
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
@@ -17,6 +18,17 @@ from src.agy_transport import normalize_proxy_url
 from src.httpx_client import http_client
 
 PROBE_AHEAD_SECONDS = 15
+_STATS_FIELDS = ("attempts", "successes", "throttled", "connection_errors", "response_ms_sum")
+_STATS_SELECT = ", ".join(_STATS_FIELDS)
+_STATS_UPDATE = "UPDATE proxies SET " + ", ".join(f"{key}={key}+?" for key in _STATS_FIELDS) + " WHERE url=?"
+
+
+def _request_stats(row):
+    stats = {field: row[field] for field in _STATS_FIELDS}
+    responses = stats["attempts"] - stats["connection_errors"]
+    elapsed = stats.pop("response_ms_sum")
+    stats["avg_response_ms"] = round(elapsed / responses) if responses else None
+    return stats
 
 
 def parse_proxies(text: str) -> list[str]:
@@ -57,6 +69,9 @@ class VertexProxyPool:
         self._task = None
         self._clients = {}
         self._client_lock = asyncio.Lock()
+        self._pending_stats = defaultdict(Counter)
+        self._stats_task = None
+        self._stopping = asyncio.Event()
 
     async def _db(self, operation):
         def run():
@@ -96,10 +111,15 @@ class VertexProxyPool:
             db.execute("BEGIN IMMEDIATE")
             if "interval_seconds" not in {row[1] for row in db.execute("PRAGMA table_info(pool)")}:
                 db.execute("ALTER TABLE pool ADD COLUMN interval_seconds INTEGER NOT NULL DEFAULT 180")
+            existing = {row["name"] for row in db.execute("PRAGMA table_info(proxies)")}
+            for field in _STATS_FIELDS:
+                if field not in existing:
+                    db.execute(f"ALTER TABLE proxies ADD COLUMN {field} INTEGER NOT NULL DEFAULT 0")
         await self._db(migrate)
         if os.name != "nt":
             os.chmod(self.path, 0o600)
         await self.refresh()
+        self._stopping.clear()
         self._task = asyncio.create_task(self._run(), name="vertex_proxy_pool")
 
     async def refresh(self):
@@ -148,22 +168,57 @@ class VertexProxyPool:
 
     async def status(self, page=1):
         def read(db):
+            db.execute("BEGIN")
             state = dict(db.execute("SELECT * FROM pool").fetchone())
             counts = dict(db.execute("SELECT status, COUNT(*) FROM proxies GROUP BY status").fetchall())
-            rows = db.execute("SELECT id, url, status, checked_at, latency_ms, error "
+            rows = db.execute(f"SELECT id, url, status, checked_at, latency_ms, error, {_STATS_SELECT} "
                               "FROM proxies ORDER BY id LIMIT 50 OFFSET ?", ((page - 1) * 50,)).fetchall()
             items = []
             for row in rows:
-                item = dict(row)
-                url = urlsplit(item.pop("url"))
+                item = {key: row[key] for key in ("id", "status", "checked_at", "latency_ms", "error")}
+                item["stats"] = _request_stats(row)
+                url = urlsplit(row["url"])
                 item["address"] = f"{url.scheme}://{url.hostname}:{url.port}"
                 items.append(item)
+            current = db.execute(f"SELECT {_STATS_SELECT} FROM proxies WHERE id=?", (state["current_index"],)).fetchone()
+            state["current_stats"] = _request_stats(current) if current else None
             state.pop("current_url")
             state.pop("owner")
             state.pop("lease_until")
             return {**state, "counts": counts, "total": sum(counts.values()), "items": items,
                     "page": page, "server_time": time.time()}
         return await self._db(read)
+
+    def _record_attempt(self, proxy, status, elapsed_ms):
+        stats = self._pending_stats[proxy]
+        stats["attempts"] += 1
+        if status is None:
+            stats["connection_errors"] += 1
+        else:
+            stats["successes"] += 200 <= status < 300
+            stats["throttled"] += status == 429
+            stats["response_ms_sum"] += elapsed_ms
+        if self._stats_task is None:
+            self._stats_task = asyncio.create_task(self._write_stats(), name="vertex_proxy_stats")
+
+    async def _write_stats(self):
+        # Only the event loop mutates counters. Each worker adds its batch atomically.
+        try:
+            while self._pending_stats:
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(self._stopping.wait(), timeout=3)
+                batch, self._pending_stats = self._pending_stats, defaultdict(Counter)
+                rows = [(*(counts[key] for key in _STATS_FIELDS), proxy) for proxy, counts in batch.items()]
+                try:
+                    await self._db(lambda db: db.executemany(_STATS_UPDATE, rows))
+                except sqlite3.Error:
+                    for proxy, counts in batch.items():
+                        self._pending_stats[proxy].update(counts)
+                    log.warning("[VERTEX] 代理统计写入失败，稍后重试")
+                    if self._stopping.is_set():
+                        break
+        finally:
+            self._stats_task = None
 
     async def _probe(self, url):
         started = time.monotonic()
@@ -277,6 +332,24 @@ class VertexProxyPool:
                 await client.aclose()
 
     @contextlib.asynccontextmanager
+    async def stream(self, fallback_proxy, timeout, url, **kwargs):
+        # Capture the same pool entry as get_client, even when a rotation happens mid-request.
+        proxy = self.state["current_url"] if self.state["enabled"] else ""
+        async with self.get_client(fallback_proxy, timeout) as client:
+            started = time.monotonic()
+            received = False
+            try:
+                async with client.stream("POST", url, **kwargs) as response:
+                    received = True
+                    if proxy:
+                        self._record_attempt(proxy, response.status_code, round((time.monotonic() - started) * 1000))
+                    yield response
+            except httpx.HTTPError:
+                if proxy and not received:
+                    self._record_attempt(proxy, None, 0)
+                raise
+
+    @contextlib.asynccontextmanager
     async def get_client(self, fallback_proxy, timeout):
         state = self.state
         if not state["enabled"] or (not state["current_url"] and fallback_proxy):
@@ -315,6 +388,9 @@ class VertexProxyPool:
             await self._retire_clients()
 
     async def stop(self):
+        self._stopping.set()
+        if self._stats_task is not None:
+            await self._stats_task
         if self._task is not None:
             self._task.cancel()
             with contextlib.suppress(asyncio.CancelledError):

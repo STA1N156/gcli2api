@@ -3,7 +3,9 @@ import { ArrowRight, CheckCircle2, Clock3, FileUp, Loader2, Pause, Play, Refresh
 import api, { errorText } from "../api";
 
 const endpoint = "/vertex/proxy-pool";
-const names = { pending: "待检查", healthy: "可用", failed: "异常" };
+const names = { pending: "待检查", healthy: "连通", failed: "异常" };
+const rate = (count, total) => total ? `${(100 * count / total).toFixed(1)}%` : "—";
+const latency = ms => ms == null ? "—" : ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(2)} s`;
 
 export default function VertexProxyPool() {
   const [data, setData] = useState(null);
@@ -74,6 +76,7 @@ export default function VertexProxyPool() {
   const pages = Math.max(1, Math.ceil((data?.total || 0) / 50));
   const progress = data?.total && data.current_index ? Math.min(100, data.current_index / data.total * 100) : 0;
   const running = !!data?.enabled;
+  const current = data?.current_stats;
 
   return <div className="proxy-pool-page">
     {error && <div role="alert" className="notice notice-error">{error}</div>}
@@ -100,11 +103,17 @@ export default function VertexProxyPool() {
       <div className="proxy-pool-metrics">
         <div><ArrowRight size={18} /><span>当前代理</span><strong>{data?.current_index ? `#${data.current_index}` : data?.rotations ? "等待新列表接替" : "—"}<small> / {data?.total || 0}</small></strong></div>
         <div><Clock3 size={18} /><span>下次切换</span><strong>{!running ? "已关闭" : seconds ? countdown : "检查中"}</strong></div>
-        <div><ShieldCheck size={18} /><span>已检查可用</span><strong>{data?.counts.healthy || 0}<small> 条</small></strong></div>
+        <div><ShieldCheck size={18} /><span>探测连通</span><strong>{data?.counts.healthy || 0}<small> 条</small></strong></div>
         <div><CheckCircle2 size={18} /><span>累计切换</span><strong>{data?.rotations || 0}<small> 次</small></strong></div>
       </div>
       <div className="proxy-pool-track"><span style={{ width: `${progress}%` }} /></div>
       <div className="proxy-pool-track-note"><span>1 → {data?.total || "末尾"} → 1 · 已遍历 {data?.rounds || 0} 轮</span><span>{data?.checking ? `正在检查 #${data.checking}` : `异常 ${data?.counts.failed || 0} 条 · 自动跳过`}</span></div>
+      {running && current && <div className="proxy-request-stats" aria-label="当前代理累计统计">
+        <div>当前代理请求数<strong>{current.attempts.toLocaleString()}</strong></div>
+        <div>HTTP 成功率<strong>{rate(current.successes, current.attempts)}</strong></div>
+        <div>429 率<strong className={current.throttled ? "text-amber-400" : ""}>{rate(current.throttled, current.attempts)}</strong></div>
+        <div title="从发出请求到收到上游响应头的平均时间">平均响应耗时<strong>{latency(current.avg_response_ms)}</strong></div>
+      </div>}
       {running && data?.last_error && <div className="proxy-pool-warning">{data.last_error}</div>}
     </section>
 
@@ -135,11 +144,19 @@ export default function VertexProxyPool() {
       <section className="card proxy-pool-list">
         <div className="flex items-center justify-between gap-2"><h2 className="section-title">代理队列</h2><span className="page-note">共 {data?.total || 0} 条</span></div>
         {!data ? <div className="empty-state"><Loader2 className="animate-spin" size={22} />正在加载…</div> : !data.items.length ? <div className="empty-state">暂无代理</div> : <>
-          <div className="proxy-pool-table-wrap"><table className="proxy-pool-table"><thead><tr><th>编号 / 地址</th><th>连接状态</th><th>延迟</th></tr></thead><tbody>
+          <div className="proxy-pool-table-wrap"><table className="proxy-pool-table"><thead><tr>
+            <th>编号 / 地址</th><th>连接 / 探测</th><th>请求数</th><th>成功率</th><th>429 率</th>
+            <th title="从发出请求到收到上游响应头的平均时间">平均响应</th>
+          </tr></thead><tbody>
             {data.items.map(item => <tr key={item.id} className={running && item.id === data.current_index ? "is-current" : ""}>
               <td><span className="proxy-pool-number">#{item.id}</span>{item.id === data.current_index && running && <span className="proxy-pool-active">当前</span>}<code>{item.address}</code></td>
-              <td><span className={`proxy-pool-health ${item.status}`}>{data.checking === item.id ? "检查中" : names[item.status]}</span>{item.error && <small>{item.error}</small>}</td>
-              <td>{item.latency_ms == null ? "—" : `${item.latency_ms} ms`}</td>
+              <td><span className={`proxy-pool-health ${item.status}`}>{data.checking === item.id ? "检查中" : names[item.status]}</span><small>{item.error || latency(item.latency_ms)}</small></td>
+              <td data-label="请求数">{item.stats?.attempts?.toLocaleString() ?? "—"}
+                {item.stats?.connection_errors > 0 && <small>连接失败 {item.stats.connection_errors}</small>}
+              </td>
+              <td data-label="成功率">{rate(item.stats?.successes, item.stats?.attempts)}</td>
+              <td data-label="429 率" className={item.stats?.throttled ? "text-amber-400" : ""}>{rate(item.stats?.throttled, item.stats?.attempts)}</td>
+              <td data-label="平均响应">{latency(item.stats?.avg_response_ms)}</td>
             </tr>)}
           </tbody></table></div>
           <div className="key-pages"><span>每页 50 条</span><button disabled={page <= 1} onClick={() => setPage(page - 1)}>上一页</button><span>{page} / {pages}</span><button disabled={page >= pages} onClick={() => setPage(page + 1)}>下一页</button></div>

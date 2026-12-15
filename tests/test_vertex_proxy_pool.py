@@ -4,10 +4,11 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, call, patch
 
 import httpx
 
+from src.api import vertex
 from src.vertex_proxy_pool import VertexProxyPool, parse_proxies
 
 
@@ -135,6 +136,55 @@ class ProxyPoolTests(unittest.IsolatedAsyncioTestCase):
             async with self.pool.get_client("http://existing.test:8000", 30) as client:
                 self.assertIs(client, existing)
             self.assertEqual(create.call_args.kwargs["proxy"], "http://existing.test:8000")
+
+    async def test_workers_merge_attempt_stats_after_rotation(self):
+        other = VertexProxyPool(self.pool.path)
+        self.pool._probe = AsyncMock(return_value=(True, 10, ""))
+        self.assertTrue(await self.pool._claim())
+        await self.pool._rotate()
+        await self.pool.refresh()
+        url = self.pool.state["current_url"]
+        self.pool._record_attempt(url, 200, 200)
+        other._record_attempt(url, 429, 400)
+        other._record_attempt(url, None, 0)
+        await self.pool.rotate()
+        self.assertTrue(await self.pool._claim())
+        await self.pool._rotate()
+        await asyncio.gather(self.pool.stop(), other.stop())
+        state = await self.pool.status()
+        self.assertEqual(state["items"][0]["stats"], {
+            "attempts": 3, "successes": 1, "throttled": 1, "connection_errors": 1, "avg_response_ms": 300,
+        })
+        self.assertEqual(state["current_stats"]["attempts"], 0)
+        self.assertIsNone(state["current_stats"]["avg_response_ms"])
+
+    async def test_429_waits_increase_and_respect_retry_after(self):
+        async def upstream(request):
+            headers = {"Retry-After": "4"} if len(calls) == 2 else {}
+            calls.append(request)
+            return httpx.Response(429, headers=headers, json={"error": {"message": "Resource exhausted"}})
+
+        calls = []
+        proxy = "http://user:pass@one.test:8001"
+        self.pool.state.update(current_url=proxy)
+        self.pool._clients[proxy] = [httpx.AsyncClient(transport=httpx.MockTransport(upstream)), 0]
+        body = {"model": "vertex/gemini-4-argon", "request": {"contents": []}}
+        with patch.multiple(
+            vertex, vertex_proxy_pool=self.pool,
+            get_keys=AsyncMock(return_value={i: {"key": str(i), "project_id": "test"} for i in range(6)}),
+            get_vertex_max_retry_credentials=AsyncMock(return_value=5),
+            get_vertex_retries_per_key=AsyncMock(return_value=0),
+            get_credential_retry_interval=AsyncMock(return_value=.5),
+            get_vertex_429_backoff_step=AsyncMock(return_value=.5),
+            get_return_thoughts_to_frontend=AsyncMock(return_value=False),
+            get_proxy_config=AsyncMock(return_value=None), get_safety_filters=AsyncMock(return_value={}),
+        ), patch("src.api.vertex.asyncio.sleep", new_callable=AsyncMock) as sleep:
+            result = await vertex.non_stream_request(body)
+        self.assertEqual(result.status_code, 429)
+        self.assertEqual(len(calls), 5)
+        self.assertEqual(sleep.await_args_list, [call(.5), call(1), call(4), call(2)])
+        await self.pool.stop()
+        self.assertEqual((await self.pool.status())["items"][0]["stats"]["throttled"], 5)
 
 
 if __name__ == "__main__":

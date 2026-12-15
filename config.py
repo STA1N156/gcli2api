@@ -162,6 +162,10 @@ async def get_vertex_retries_per_key() -> int:
     return max(0, int(await get_config_value("vertex_retries_per_key", 0)))
 
 
+async def get_vertex_429_backoff_step() -> float:
+    return float(await get_config_value("vertex_429_backoff_step", 0.5))
+
+
 async def get_credential_retry_limit_enabled() -> bool:
     """是否限制单次请求尝试的凭证数量。"""
     env_value = os.getenv("CREDENTIAL_RETRY_LIMIT_ENABLED") or os.getenv(

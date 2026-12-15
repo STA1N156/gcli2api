@@ -121,6 +121,7 @@ async def get_config(token: str = Depends(verify_panel_token)):
         current_config["request_capture_status"] = await get_request_capture_status()
         current_config["vertex_max_retry_credentials"] = await config.get_vertex_max_retry_credentials()
         current_config["vertex_retries_per_key"] = await config.get_vertex_retries_per_key()
+        current_config["vertex_429_backoff_step"] = await config.get_vertex_429_backoff_step()
         current_config.setdefault(LIMIT_KEY, DEFAULT_LIMIT)
 
         return JSONResponse(content={"config": current_config, "env_locked": list(env_locked_keys)})
@@ -164,6 +165,11 @@ async def save_config(request: ConfigSaveRequest, token: str = Depends(verify_pa
             retries = new_config["vertex_retries_per_key"]
             if type(retries) is not int or retries < 0:
                 raise HTTPException(status_code=400, detail="Vertex 单 Key 重试上限必须是非负整数")
+
+        if "vertex_429_backoff_step" in new_config:
+            step = new_config["vertex_429_backoff_step"]
+            if type(step) not in (int, float) or not 0 <= step <= 10:
+                raise HTTPException(status_code=400, detail="Vertex 429 等待增量须在 0–10 秒之间")
 
         if "credential_retry_limit_enabled" in new_config:
             if not isinstance(new_config["credential_retry_limit_enabled"], bool):
