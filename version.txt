@@ -1,4 +1,4 @@
-full_hash=73f051c5394d9dc953fe6354f25f15ed9667d145
-short_hash=73f051c
-message=feat(vertex): track proxy request health and increase delays on consecutive 429s
-date=2026-12-15 15:30:40 +0800
+full_hash=8f945b9cf1c3f98bf7c117e165bb9c5981de9152
+short_hash=8f945b9
+message=feat(vertex): lock proxies with sustained 429 failures and refresh panel
+date=2026-12-16 00:27:23 +0800
