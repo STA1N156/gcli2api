@@ -1,4 +1,4 @@
-full_hash=c42f59b324785579f749b93ed3a03b628dcbed76
-short_hash=c42f59b
-message=feat(vertex): configure proxy locks and retry before first output
-date=2026-12-17 20:40:17 +0800
+full_hash=8bfebcbf3643df3c431a2aadddd08f78e4521caa
+short_hash=8bfebcb
+message=feat(vertex): lock proxies by combined failure rate and track final outcomes
+date=2026-12-17 21:57:52 +0800
