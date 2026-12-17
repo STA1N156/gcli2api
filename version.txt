@@ -1,4 +1,4 @@
-full_hash=685110c1adbcca36e11e4cd23fd8fadf06e33e83
-short_hash=685110c
-message=fix(vertex): lock proxies after 120 requests above 80 percent 429s
-date=2026-12-17 10:09:36 +0800
+full_hash=c42f59b324785579f749b93ed3a03b628dcbed76
+short_hash=c42f59b
+message=feat(vertex): configure proxy locks and retry before first output
+date=2026-12-17 20:40:17 +0800
