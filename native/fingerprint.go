@@ -105,7 +105,7 @@ func antigravityHeaderOrder(_, _ string) []string {
 	return antigravityHeaders
 }
 
-// Match the official Hub 2.36.0 Windows ClientHello captured on 2026-11-30.
+// Match the official CLI 1.6.0 Windows ClientHello captured on 2026-12-18.
 func antigravityHubHello() *utls.ClientHelloSpec {
 	signatures := []utls.SignatureScheme{2308, 2309, 2310, 2052, 1027, 2055, 2053, 2054, 1025, 1281, 1537, 1283, 1539}
 	return &utls.ClientHelloSpec{
@@ -118,13 +118,13 @@ func antigravityHubHello() *utls.ClientHelloSpec {
 			&utls.RenegotiationInfoExtension{Renegotiation: utls.RenegotiateOnceAsClient},
 			&utls.ExtendedMasterSecretExtension{},
 			&utls.SCTExtension{},
+			&utls.GREASEEncryptedClientHelloExtension{},
 			&utls.StatusRequestExtension{},
-			&utls.SupportedCurvesExtension{Curves: []utls.CurveID{utls.X25519MLKEM768, 4587, 4589, 29, 23, 24, 25}},
+			&utls.SupportedCurvesExtension{Curves: []utls.CurveID{utls.X25519MLKEM768, 4587, 4589, 24, 25, 29, 23}},
 			&utls.SignatureAlgorithmsExtension{SupportedSignatureAlgorithms: signatures},
-			&utls.SignatureAlgorithmsCertExtension{SupportedSignatureAlgorithms: append(signatures, 513, 515)},
 			&utls.ALPNExtension{AlpnProtocols: []string{"http/1.1"}},
 			&utls.SupportedVersionsExtension{Versions: []uint16{utls.VersionTLS13, utls.VersionTLS12}},
-			&utls.KeyShareExtension{KeyShares: []utls.KeyShare{{Group: utls.X25519MLKEM768}, {Group: utls.X25519}}},
+			&utls.KeyShareExtension{KeyShares: []utls.KeyShare{{Group: utls.X25519MLKEM768}, {Group: utls.CurveP384}}},
 		},
 	}
 }

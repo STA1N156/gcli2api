@@ -1,6 +1,7 @@
 """Google Antigravity API client."""
 
 import asyncio
+import hashlib
 import json
 import time
 import uuid
@@ -41,7 +42,7 @@ from src.converter.anti_truncation import move_system_to_first_user
 from src.converter.antigravity_fix import ensure_user_ending
 from src.httpx_client import post_async, stream_post_async
 from src.agy_transport import credential_http_options
-from src.antigravity_identity import bind_request_identity, derive_session_ids, order_request
+from src.antigravity_identity import bind_request_identity, derive_session_ids, order_request, update_model_enums
 from src.models import Model, model_to_dict
 from src.session_affinity import extract_cache_session_key
 from src.utils import get_antigravity_user_agent
@@ -56,6 +57,9 @@ _model_refresh_tasks = {}
 
 
 def _generate_stable_session_id(request_payload, session_key=None, model=""):
+    if session_key:
+        digest = hashlib.sha256(str(session_key).encode()).digest()
+        return f"-{int.from_bytes(digest[:8], 'big') & 0x7FFFFFFFFFFFFFFF}"
     session, _ = derive_session_ids(request_payload, model)
     return session or f"-{uuid.uuid4().int % 9_000_000_000_000_000_000}"
 
@@ -79,9 +83,9 @@ async def wrap_cli_request(
     generation_config = dict(inner.get("generationConfig") or {})
     inner["generationConfig"] = generation_config
 
-    from src.converter.antigravity_fix import _split_tools_single_function, _canonicalize_system_instruction
+    from src.converter.antigravity_fix import _merge_function_tools, _canonicalize_system_instruction
     if isinstance(inner.get("tools"), list):
-        inner["tools"] = _split_tools_single_function(inner["tools"])
+        inner["tools"] = _merge_function_tools(inner["tools"])
     if not inner.get("tools"):
         inner.pop("tools", None)
         inner.pop("toolConfig", None)
@@ -96,7 +100,7 @@ async def wrap_cli_request(
             "request": inner,
             "model": model,
             "userAgent": "antigravity",
-            "requestType": "image_gen" if "image" in model.lower() else "chat",
+            "requestType": "image_gen" if "image" in model.lower() else "agent" if inner.get("tools") else "chat",
         },
         request_id,
     )
@@ -608,6 +612,7 @@ async def _refresh_credential_models(filename):
         models = response.json().get("models")
         if not isinstance(models, dict):
             return None
+        update_model_enums(models)
         names = sorted(models)
         if not await storage.update_credential_state(filename, {"supported_models": names}, mode="antigravity"):
             return None
@@ -653,6 +658,7 @@ async def fetch_available_models() -> List[Dict[str, Any]]:
 
         data = response.json()
         models = data.get("models", {})
+        update_model_enums(models)
         timestamp = int(datetime.now(timezone.utc).timestamp())
         result_models = [
             model_to_dict(

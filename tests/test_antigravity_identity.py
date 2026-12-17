@@ -29,15 +29,18 @@ class AntigravityIdentityTests(unittest.IsolatedAsyncioTestCase):
                     payload["thinkingConfig"] = {"thinkingLevel": level}
                 self.assertEqual((await self.normalized(payload))["model"], expected)
 
-    async def test_hub_chat_keeps_tools_and_thinking(self):
+    async def test_cli_agent_keeps_tools_and_thinking(self):
         body = await self.normalized({"model":"gemini-3.8-flash-medium","contents":[{"role":"user","parts":[{"text":"Hi"}]}],
             "tools":[{"functionDeclarations":[{"name":"a","parameters":{"type":"object"}},{"name":"b","parameters":{"type":"object"}}]}]})
-        self.assertEqual(body["requestType"],"chat")
+        self.assertEqual(body["requestType"],"agent")
         request=body["request"]
-        self.assertEqual(len(request["tools"]),2)
+        self.assertEqual(len(request["tools"]),1)
+        self.assertEqual(len(request["tools"][0]["functionDeclarations"]),2)
         self.assertEqual(request["tools"][0]["functionDeclarations"][0]["parameters"]["type"],"OBJECT")
         self.assertEqual(request["generationConfig"]["thinkingConfig"],{"thinkingLevel":"MEDIUM","includeThoughts":True})
-        self.assertEqual(len(request["labels"]),7)
+        self.assertEqual(len(request["labels"]),10)
+        self.assertEqual(request["labels"]["trajectory_source"], "CORTEX_TRAJECTORY_SOURCE_CLI")
+        self.assertEqual(request["labels"]["cascade_id"], request["labels"]["root_cascade_id"])
         self.assertEqual(request["labels"]["last_step_index"], "0")
         self.assertEqual(request["labels"]["request_id"], request["labels"]["trajectory_id"] + "-0")
         self.assertTrue(body["requestId"].endswith("/1"))
@@ -50,11 +53,29 @@ class AntigravityIdentityTests(unittest.IsolatedAsyncioTestCase):
             "tools":[{"functionDeclarations":[{"name":"a","parameters":{"type":"object"}}]}],"toolConfig":{"functionCallingConfig":{"mode":"ANY"}},"thinkingConfig":{"thinking_budget":512}}
         first=await self.normalized(payload);again=await self.normalized(payload)
         request=first["request"]
-        self.assertEqual(first["requestType"],"chat")
+        self.assertEqual(first["requestType"],"agent")
         self.assertNotIn("thinkingConfig",request["generationConfig"])
         call=request["contents"][0]["parts"][0]["functionCall"]["id"]
         self.assertEqual(call,request["contents"][1]["parts"][0]["functionResponse"]["id"])
         self.assertEqual(call,again["request"]["contents"][0]["parts"][0]["functionCall"]["id"])
+
+    async def test_claude_preserves_all_tools_and_plain_history(self):
+        body = await self.normalized({"model": "claude-sonnet-5-5-medium",
+            "contents": [{"role": "user", "parts": [{"text": "Hi"}]},
+                         {"role": "model", "parts": [{"text": "Hello"}]},
+                         {"role": "user", "parts": [{"text": "Again"}]}],
+            "tools": [{"functionDeclarations": [{"name": "a", "parameters": {"type": "object"}},
+                       {"name": "b", "parameters": {"type": "object", "properties": {"text": {"type": "string", "minLength": 1}}}}]}]})
+        self.assertEqual([x["name"] for x in body["request"]["tools"][0]["functionDeclarations"]], ["a", "b"])
+        self.assertEqual(body["request"]["tools"][0]["functionDeclarations"][1]["parameters"]["properties"]["text"]["minLength"], 1)
+        self.assertEqual(body["request"]["contents"][1]["parts"], [{"text": "Hello"}])
+
+    async def test_session_key_keeps_multiturn_identity(self):
+        first, _ = await wrap_cli_request({"contents": [{"role": "user", "parts": [{"text": "Hi"}]}]}, "model", "project", session_key="session")
+        second, _ = await wrap_cli_request({"contents": [{"role": "user", "parts": [{"text": "Hi"}]},
+            {"role": "model", "parts": [{"text": "Hello"}]}, {"role": "user", "parts": [{"text": "Again"}]}]}, "model", "project", session_key="session")
+        self.assertEqual(first["request"]["sessionId"], second["request"]["sessionId"])
+        self.assertEqual(first["request"]["labels"]["trajectory_id"], second["request"]["labels"]["trajectory_id"])
 
     async def test_continuation_and_image_modes(self):
         body=await self.normalized({"model":"gemini-3.8-flash-medium","contents":[{"role":"model","parts":[{"text":"unfinished"}]}]})
@@ -77,5 +98,18 @@ class AntigravityIdentityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(body["model"], "gemini-3.5-flash-lite")
         self.assertEqual(body["request"]["generationConfig"]["thinkingConfig"]["thinkingLevel"], "LOW")
 
-    def test_hub_header(self):
-        self.assertEqual(build_antigravity_headers("token")["User-Agent"],"antigravity/hub/2.37.0 (aidev_client; os_type=windows; arch=amd64; cl=1033035865; datacollection_opt_in=false)")
+    async def test_second_turn_uses_message_step_and_preserves_execution_id(self):
+        from src.antigravity_identity import update_model_enums
+        update_model_enums({"gemini-3.8-flash-medium": {"model": "MODEL_PLACEHOLDER_M319"}})
+        body = await self.normalized({"model": "gemini-3.8-flash-medium", "labels": {"last_execution_id": "previous-execution"},
+            "contents": [{"role": "user", "parts": [{"text": "Hi"}]}, {"role": "model", "parts": [{"text": "Hello"}]},
+                         {"role": "user", "parts": [{"text": "Again"}]}]})
+        labels = body["request"]["labels"]
+        self.assertEqual(labels["last_step_index"], "2")
+        self.assertTrue(labels["request_id"].endswith("-1"))
+        self.assertTrue(body["requestId"].endswith("/3"))
+        self.assertEqual(labels["model_enum"], "MODEL_PLACEHOLDER_M319")
+        self.assertEqual(labels["last_execution_id"], "previous-execution")
+
+    def test_cli_header(self):
+        self.assertEqual(build_antigravity_headers("token")["User-Agent"],"antigravity/cli/1.6.0 (aidev_client; os_type=windows; arch=amd64; cl=1046865824; auth_method=consumer; datacollection_opt_in=false; host_path=unknown/unknown)")

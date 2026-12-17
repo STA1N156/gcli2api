@@ -4,6 +4,15 @@ import json
 import uuid
 from typing import Any, Dict, List, Optional
 
+_model_enums = {}
+
+
+def update_model_enums(models):
+    if not isinstance(models, dict):
+        return
+    _model_enums.update({name: info["model"] for name, info in models.items()
+                         if isinstance(info, dict) and isinstance(info.get("model"), str)})
+
 def _stable_json(value: Any) -> Optional[str]:
     """稳定序列化（排序键），失败返回 None"""
     try:
@@ -94,28 +103,14 @@ def derive_conversation_anchor(
     return hashlib.sha256(anchor_material.encode("utf-8")).digest()
 
 def _build_labels(model: str, trajectory_id: str, step: int) -> Dict[str, str]:
-    """构建官方上下文标签元数据（键序按官方字母序排布）。
-
-    官方样本（HAR 抓包）：
-    {
-      "last_step_index": "2",
-      "model_enum": "MODEL_PLACEHOLDER_M320",
-      "request_id": "0917011e-4959-4da9-8554-20499ed72869-2",
-      "trajectory_id": "0917011e-4959-4da9-8554-20499ed72869",
-      "used_claude": "false",
-      "used_claude_conservative": "false",
-      "used_non_gemini_model": "false"
-    }
-
-    step is zero-based for labels; the top-level requestId remains one-based.
-    """
+    """Build model and turn labels; order_request sorts the wire keys."""
     model_lower = model.lower() if model else ""
     used_claude = "claude" in model_lower
     # used_non_gemini_model：Claude / gpt-oss 等非 Gemini 家族模型为 true
     used_non_gemini = used_claude or "gpt-oss" in model_lower or "grok" in model_lower
     return {
         "last_step_index": str(step),
-        "model_enum": model,
+        "model_enum": _model_enums.get(model, model),
         "request_id": f"{trajectory_id}-{step}",
         "trajectory_id": trajectory_id,
         "used_claude": str(used_claude).lower(),
@@ -155,9 +150,18 @@ def derive_session_ids(request, model):
 
 
 def bind_request_identity(request, model="", account_id=None):
-    _, trajectory = derive_session_ids(request, model)
-    trajectory = trajectory or str(uuid.uuid4())
+    labels = dict(request.get("labels") or {})
+    session_id = str(request["sessionId"])
+    trajectory = labels.get("trajectory_id") or str(uuid.uuid5(uuid.NAMESPACE_URL, "antigravity/trajectory/" + session_id))
     step = 1 + sum(isinstance(content, dict) and content.get("role") == "model" for content in request.get("contents", []))
-    request["labels"] = _build_labels(model, trajectory, step - 1)
-    conversation = hashlib.sha256(str(request["sessionId"]).encode()).hexdigest()[:16]
-    return conversation, trajectory, step
+    conversation = labels.get("cascade_id") or str(uuid.uuid5(uuid.NAMESPACE_URL, "antigravity/cascade/" + session_id))
+    root = labels.get("root_cascade_id") or conversation
+    model_enum = labels.get("model_enum")
+    labels.update(_build_labels(model, trajectory, step - 1))
+    if model not in _model_enums and model_enum:
+        labels["model_enum"] = model_enum
+    last_step = max(0, len(request.get("contents", [])) - 1)
+    labels.update(cascade_id=conversation, root_cascade_id=root,
+                  trajectory_source="CORTEX_TRAJECTORY_SOURCE_CLI", last_step_index=str(last_step))
+    request["labels"] = labels
+    return conversation, trajectory, last_step + 1

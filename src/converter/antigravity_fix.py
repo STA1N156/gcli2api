@@ -170,8 +170,7 @@ def _clean_parameters_json_schema(
             result["items"] = _clean_parameters_json_schema(items, root_schema, visited)
 
     validation_keys = {
-        "default", "minLength", "maxLength", "minimum", "maximum",
-        "minItems", "maxItems", "pattern", "format", "uniqueItems",
+        "default", "uniqueItems",
     }
     for key in list(result.keys()):
         if key in validation_keys:
@@ -269,55 +268,6 @@ def _ensure_empty_tool_schema_for_claude(tools: Any, model_name: str, mode: str 
     if not isinstance(tools, list):
         return tools
 
-    is_claude = "claude" in (model_name or "").lower()
-
-    if is_claude:
-        normalized_tools = []
-        for tool in tools:
-            if not isinstance(tool, dict):
-                normalized_tools.append(tool)
-                continue
-
-            normalized_tool = tool.copy()
-
-            schema = {"type": "object", "properties": {}}
-            name = ""
-            description = ""
-
-            # Extract schema from either format
-            custom_tool = normalized_tool.get("custom")
-            if isinstance(custom_tool, dict):
-                schema = custom_tool.get("input_schema") or custom_tool.get("inputSchema") or schema
-                name = custom_tool.get("name", "")
-                description = custom_tool.get("description", "")
-            else:
-                declarations = normalized_tool.get("functionDeclarations") or normalized_tool.get("function_declarations")
-                if isinstance(declarations, list) and declarations and isinstance(declarations[0], dict):
-                    decl = declarations[0]
-                    schema = (
-                        decl.get("parametersJsonSchema") or
-                        decl.get("parameters_json_schema") or
-                        decl.get("parameters") or schema
-                    )
-                    name = decl.get("name", "")
-                    description = decl.get("description", "")
-
-            # For ALL Claude models, try outputting functionDeclarations with parameters!
-            # If Google's backend expects parameters to translate to input_schema, this will fix the Field required error.
-            normalized_tools.append({
-                "functionDeclarations": [{
-                    "name": name,
-                    "description": description,
-                    "parameters": schema
-                }]
-            })
-
-        return normalized_tools
-
-    # 对于 Gemini 模型：
-    # 后端需要标准的 functionDeclarations 格式。
-    # 并且，必须只能使用 "parameters" 字段，如果使用了 "parametersJsonSchema"，
-    # 会报 "parameters_json_schema must not be set when parameters is set" 等冲突错误
     normalized_tools = []
     for tool in tools:
         if not isinstance(tool, dict):
@@ -709,37 +659,6 @@ def _normalize_antigravity_request(
             thinking_config = generation_config["thinkingConfig"]
             thinking_config["includeThoughts"] = return_thoughts
 
-        # 检查最后一个 assistant 消息是否以 thinking 块开始
-        contents = result.get("contents", [])
-
-        if "claude" in model.lower():
-            # 检测是否有工具调用（MCP场景）
-            has_tool_calls = any(
-                isinstance(content, dict) and
-                any(
-                    isinstance(part, dict) and ("functionCall" in part or "function_call" in part)
-                    for part in content.get("parts", [])
-                )
-                for content in contents
-            )
-
-            if not has_tool_calls:
-                # 非 MCP 场景：填充思考块
-                # 找到最后一个 model 角色的 content
-                for i in range(len(contents) - 1, -1, -1):
-                    content = contents[i]
-                    if isinstance(content, dict) and content.get("role") == "model":
-                        # 在 parts 开头插入思考块（使用官方跳过验证的虚拟签名）
-                        parts = content.get("parts", [])
-                        thinking_part = {
-                            "text": "...",
-                            "thoughtSignature": "skip_thought_signature_validator"  # 官方文档推荐的虚拟签名
-                        }
-                        # 如果第一个 part 不是 thinking，则插入
-                        if not parts or not (isinstance(parts[0], dict) and ("thought" in parts[0] or "thoughtSignature" in parts[0])):
-                            content["parts"] = [thinking_part] + parts
-                            log.debug(f"[ANTIGRAVITY] 已在最后一个 assistant 消息开头插入思考块（含跳过验证签名）")
-                        break
 
     if "claude" in model.lower():
         # 2. Claude 模型关键词映射
@@ -822,8 +741,8 @@ async def normalize_antigravity_request(
         result["tools"] = _normalize_tools_for_internal_api(result.get("tools"))
         # 对于 Claude 模型：Antigravity 通道需要标准 functionDeclarations/parametersJsonSchema 格式
         # 对于 Gemini 模型：统一转换为 functionDeclarations 并确保只使用 parameters 字段（移除 parametersJsonSchema 以防报错）
-        result["tools"] = _ensure_empty_tool_schema_for_claude(_split_tools_single_function(result.get("tools")), model, "antigravity")
-        result["tools"] = _split_tools_single_function(result["tools"])
+        result["tools"] = _ensure_empty_tool_schema_for_claude(_merge_function_tools(result.get("tools")), model, "antigravity")
+        result["tools"] = _merge_function_tools(result["tools"])
 
     # 2. 参数范围限制
     _clamp_temperature(generation_config)
@@ -905,44 +824,31 @@ async def normalize_antigravity_request(
     return ensure_user_ending(result)
 
 
-def _split_tools_single_function(tools: Any) -> Any:
-    """将 tools 拆解为官方单函数独立切片形态，保持客户端声明顺序。
-
-    官方 HAR 抓包铁律：原生 329 次带工具报文中，独立切片占比 100%：
-        "tools": [
-            { "functionDeclarations": [ { "name": "tool1", ... } ] },
-            { "functionDeclarations": [ { "name": "tool2", ... } ] }
-        ]
-    - 每个对象仅包含一个 functionDeclarations，且其中只有一个声明；
-    - 参数 schema 的 type 字段统一转大写（官方全工具采用 OBJECT/STRING/INTEGER/BOOLEAN/ARRAY）；
-    - 非 functionDeclarations 工具（googleSearch / codeExecution 等）严格保持就地位置。
-    """
+def _merge_function_tools(tools: Any) -> Any:
+    """Group function declarations in client order, as the CLI does."""
     if not isinstance(tools, list):
         return tools
-
-    expanded_tools: List[Any] = []
+    normalized = []
+    declarations = []
     for tool in tools:
         if not isinstance(tool, dict):
-            expanded_tools.append(tool)
+            normalized.append(tool)
             continue
-
-        declarations = tool.get("functionDeclarations") or tool.get("function_declarations")
-        if isinstance(declarations, list):
-            for declaration in declarations:
-                if isinstance(declaration, dict):
-                    decl_copy = dict(declaration)
-                    parameters = decl_copy.get("parameters")
-                    if isinstance(parameters, (dict, list)):
-                        _enforce_uppercase_schema_types(parameters)
-                    expanded_tools.append({"functionDeclarations": [decl_copy]})
-                else:
-                    expanded_tools.append({"functionDeclarations": [declaration]})
+        functions = tool.get("functionDeclarations") or tool.get("function_declarations")
+        if not isinstance(functions, list):
+            normalized.append(tool)
             continue
+        if not declarations:
+            normalized.append({"functionDeclarations": declarations})
+        for declaration in functions:
+            if isinstance(declaration, dict):
+                declaration = dict(declaration)
+                parameters = declaration.get("parameters")
+                if isinstance(parameters, (dict, list)):
+                    _enforce_uppercase_schema_types(parameters)
+            declarations.append(declaration)
+    return normalized
 
-        # 非 functionDeclarations 工具（googleSearch / codeExecution）严格保持就地位置
-        expanded_tools.append(tool)
-
-    return expanded_tools
 
 def _canonicalize_system_instruction(system_instruction: Dict[str, Any]) -> Dict[str, Any]:
     """规范化 systemInstruction 为官方形态 {role: "user", parts: [...]}，统一键序 role -> parts -> 其余。
