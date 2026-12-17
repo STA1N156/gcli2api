@@ -19,7 +19,7 @@ from src.agy_transport import normalize_proxy_url
 from src.httpx_client import http_client
 
 PROBE_AHEAD_SECONDS = 15
-BLOCK_AFTER_REQUESTS = 200
+BLOCK_AFTER_REQUESTS = 120
 _STATS_FIELDS = ("attempts", "successes", "throttled", "connection_errors", "response_ms_sum")
 _STATS_SELECT = ", ".join(_STATS_FIELDS)
 _STATS_UPDATE = "UPDATE proxies SET " + ", ".join(f"{key}={key}+?" for key in _STATS_FIELDS) + " WHERE url=?"
@@ -43,8 +43,8 @@ def _block_throttled_proxies(db, urls):
     blocked = False
     for url in urls:
         result = db.execute(
-            "UPDATE proxies SET status='blocked', error='429 率超过 90%，已锁定' "
-            "WHERE url=? AND status<>'blocked' AND attempts>=? AND throttled*10>attempts*9",
+            "UPDATE proxies SET status='blocked', error='429 率超过 80%，已锁定' "
+            "WHERE url=? AND status<>'blocked' AND attempts>=? AND throttled*5>attempts*4",
             (url, BLOCK_AFTER_REQUESTS),
         )
         blocked |= result.rowcount > 0
@@ -153,7 +153,7 @@ class VertexProxyPool:
                 if field not in existing:
                     db.execute(f"ALTER TABLE proxies ADD COLUMN {field} INTEGER NOT NULL DEFAULT 0")
             _block_throttled_proxies(db, [row[0] for row in db.execute(
-                "SELECT url FROM proxies WHERE status<>'blocked' AND attempts>=? AND throttled*10>attempts*9",
+                "SELECT url FROM proxies WHERE status<>'blocked' AND attempts>=? AND throttled*5>attempts*4",
                 (BLOCK_AFTER_REQUESTS,),
             )])
         await self._db(migrate)

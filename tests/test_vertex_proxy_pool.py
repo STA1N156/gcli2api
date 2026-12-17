@@ -165,10 +165,10 @@ class ProxyPoolTests(unittest.IsolatedAsyncioTestCase):
         await self.pool._rotate()
         await self.pool.refresh()
         url = self.pool.state["current_url"]
-        for _ in range(90):
+        for _ in range(48):
             self.pool._record_attempt(url, 429, 10)
             other._record_attempt(url, 429, 10)
-        for _ in range(10):
+        for _ in range(12):
             self.pool._record_attempt(url, 200, 10)
             other._record_attempt(url, 200, 10)
         await asyncio.gather(self.pool._stats_task, other._stats_task)
@@ -178,7 +178,7 @@ class ProxyPoolTests(unittest.IsolatedAsyncioTestCase):
         await other._stats_task
         state = await self.pool.status()
         self.assertEqual(state["items"][0]["status"], "blocked")
-        self.assertEqual(state["items"][0]["stats"]["attempts"], 201)
+        self.assertEqual(state["items"][0]["stats"]["attempts"], 121)
         self.assertIsNone(state["current_index"])
 
         for expected in (2, 3, 2):
