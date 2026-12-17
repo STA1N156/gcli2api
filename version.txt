@@ -1,4 +1,4 @@
-full_hash=8bfebcbf3643df3c431a2aadddd08f78e4521caa
-short_hash=8bfebcb
-message=feat(vertex): lock proxies by combined failure rate and track final outcomes
-date=2026-12-17 21:57:52 +0800
+full_hash=ee7eced6cec7d9ea4fc2c04b4dbb882282408d5c
+short_hash=ee7eced
+message=feat(antigravity): align requests with official CLI 1.6.0
+date=2026-12-18 04:16:13 +0800
