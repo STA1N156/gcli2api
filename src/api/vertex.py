@@ -384,9 +384,11 @@ async def _request(body: dict, streaming: bool, native: bool = False, *, collect
         yield _error(404, "Unknown Vertex Express model")
         return
     attempts = throttled = quota = exhausted = 0
+    proxy_context = {}
 
     def finish(result):
         status = getattr(result, "status_code", 200)
+        vertex_proxy_pool.record_result(proxy_context.get("proxy"), status)
         vertex_proxy_pool.record_usage(model, status, attempts, throttled, quota, exhausted)
         return result
 
@@ -423,9 +425,11 @@ async def _request(body: dict, streaming: bool, native: bool = False, *, collect
         key = entry["key"]
         endpoint = GLOBAL_ENDPOINT.format(project_id=entry["project_id"])
         emitted = False
+        proxy_context.clear()
         try:
             async with vertex_proxy_pool.stream(
                 entry.get("proxy_url") or global_proxy, timeout, f"{endpoint}/{model}:{method}",
+                proxy_context=proxy_context,
                 json=payload, headers={"x-goog-api-key": key},
                 params={"alt": "sse"} if streaming else None,
             ) as response:

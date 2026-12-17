@@ -18,6 +18,7 @@ class SettingsInput(BaseModel):
     enabled: bool | None = None
     interval_seconds: int | None = Field(default=None, ge=10, le=86400)
     block_after_requests: int | None = Field(default=None, ge=1, le=1000000, strict=True)
+    block_failure_percent: float | None = Field(default=None, ge=0, le=100, allow_inf_nan=False)
 
 
 @router.get("")
@@ -40,7 +41,7 @@ async def import_proxies(body: ImportInput):
 @router.put("")
 async def settings(body: SettingsInput):
     try:
-        await vertex_proxy_pool.configure(body.enabled, body.interval_seconds, body.block_after_requests)
+        await vertex_proxy_pool.configure(body.enabled, body.interval_seconds, body.block_after_requests, body.block_failure_percent)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
     return await vertex_proxy_pool.status()

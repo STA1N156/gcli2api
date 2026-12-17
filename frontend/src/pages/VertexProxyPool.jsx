@@ -19,6 +19,7 @@ export default function VertexProxyPool() {
   const [now, setNow] = useState(Date.now() / 1000);
   const [interval, setIntervalSeconds] = useState(null);
   const [blockAfter, setBlockAfter] = useState(null);
+  const [failurePercent, setFailurePercent] = useState(null);
   const fileInput = useRef(null);
   const locate = useRef(true);
   const initialPage = useRef(true);
@@ -119,9 +120,11 @@ export default function VertexProxyPool() {
         const settings = {};
         if (interval !== null) settings.interval_seconds = Number(interval);
         if (blockAfter !== null) settings.block_after_requests = Number(blockAfter);
+        if (failurePercent !== null) settings.block_failure_percent = Number(failurePercent);
         if (await action(() => api.put(endpoint, settings), "设置已保存")) {
           setIntervalSeconds(null);
           setBlockAfter(null);
+          setFailurePercent(null);
         }
       }}>
         <label htmlFor="proxy-rotation-interval">轮换间隔</label>
@@ -129,8 +132,11 @@ export default function VertexProxyPool() {
         <span>秒</span>
         <label htmlFor="proxy-block-after">锁定评估门槛</label>
         <input id="proxy-block-after" type="number" className="input" min={1} max={1000000} step={1} required value={blockAfter ?? data?.block_after_requests ?? 100} onChange={event => setBlockAfter(event.target.value)} />
-        <span>次 · 429 &gt; 75%</span>
-        <button className="btn btn-secondary" disabled={busy || !data || (interval === null && blockAfter === null)}>保存</button>
+        <span>次</span>
+        <label htmlFor="proxy-failure-percent">失败率上限</label>
+        <input id="proxy-failure-percent" type="number" className="input" min={0} max={100} step={0.1} required value={failurePercent ?? data?.block_failure_percent ?? 75} onChange={event => setFailurePercent(event.target.value)} />
+        <span>%</span>
+        <button className="btn btn-secondary" disabled={busy || !data || (interval === null && blockAfter === null && failurePercent === null)}>保存</button>
       </form>
       <div className="proxy-pool-metrics">
         <div><ArrowRight size={18} /><span>当前代理</span><strong>{data?.current_index ? `#${data.current_index}` : data?.rotations ? "等待新列表接替" : "—"}<small> / {data?.total || 0}</small></strong></div>
@@ -143,8 +149,8 @@ export default function VertexProxyPool() {
       {running && current && <div className="proxy-request-stats" aria-label="当前代理累计统计">
         <div>当前代理请求数<strong>{current.attempts.toLocaleString()}</strong></div>
         <div>HTTP 成功率<strong>{rate(current.successes, current.attempts)}</strong></div>
-        <div>429 率<strong className={current.throttled ? "text-amber-400" : ""}>{rate(current.throttled, current.attempts)}</strong></div>
-        <div title="从发出请求到收到上游响应头的平均时间">平均响应耗时<strong>{latency(current.avg_response_ms)}</strong></div>
+        <div title="429 与连接失败占上游尝试次数的比例">失败率<strong className={current.throttled + current.connection_errors ? "text-amber-400" : ""}>{rate(current.throttled + current.connection_errors, current.attempts)}</strong></div>
+        <div title="最后使用此代理的请求中，最终成功的比例">最终成功率<strong>{rate(current.final_successes, current.final_requests)}</strong></div>
       </div>}
       {running && data?.last_error && <div className="proxy-pool-warning">{data.last_error}</div>}
     </section>
@@ -182,8 +188,8 @@ export default function VertexProxyPool() {
           }}>定位当前 #{data.current_index}</button>}</div>
         {!data ? <div className="empty-state"><Loader2 className="animate-spin" size={22} />正在加载…</div> : !data.items.length ? <div className="empty-state">暂无代理</div> : <>
           <div className="proxy-pool-table-wrap"><table className="proxy-pool-table"><thead><tr>
-            <th>编号 / 地址</th><th>连接 / 探测</th><th>请求数</th><th>成功率</th><th>429 率</th>
-            <th title="从发出请求到收到上游响应头的平均时间">平均响应</th>
+            <th>编号 / 地址</th><th>连接 / 探测</th><th>请求数</th><th>HTTP 成功率</th><th title="429 与连接失败占上游尝试次数的比例">失败率</th>
+            <th title="最后使用此代理的请求中，最终成功的比例">最终成功率</th>
           </tr></thead><tbody>
             {data.items.map(item => <tr key={item.id} id={running && item.id === data.current_index ? "proxy-current" : undefined} className={running && item.id === data.current_index ? "is-current" : ""}>
               <td><span className="proxy-pool-number">#{item.id}</span>{item.id === data.current_index && running && <span className="proxy-pool-active">当前</span>}<code>{item.address}</code></td>
@@ -191,9 +197,9 @@ export default function VertexProxyPool() {
               <td data-label="请求数">{item.stats?.attempts?.toLocaleString() ?? "—"}
                 {item.stats?.connection_errors > 0 && <small>连接失败 {item.stats.connection_errors}</small>}
               </td>
-              <td data-label="成功率">{rate(item.stats?.successes, item.stats?.attempts)}</td>
-              <td data-label="429 率" className={item.stats?.throttled ? "text-amber-400" : ""}>{rate(item.stats?.throttled, item.stats?.attempts)}</td>
-              <td data-label="平均响应">{latency(item.stats?.avg_response_ms)}</td>
+              <td data-label="HTTP 成功率">{rate(item.stats?.successes, item.stats?.attempts)}</td>
+              <td data-label="失败率" className={item.stats?.throttled + item.stats?.connection_errors ? "text-amber-400" : ""}>{rate((item.stats?.throttled || 0) + (item.stats?.connection_errors || 0), item.stats?.attempts)}</td>
+              <td data-label="最终成功率">{rate(item.stats?.final_successes, item.stats?.final_requests)}</td>
             </tr>)}
           </tbody></table></div>
           <div className="key-pages"><span>每页 50 条</span><button disabled={page <= 1} onClick={() => setPage(page - 1)}>上一页</button><span>{page} / {pages}</span><button disabled={page >= pages} onClick={() => setPage(page + 1)}>下一页</button></div>

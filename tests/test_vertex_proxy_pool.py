@@ -112,16 +112,22 @@ class ProxyPoolTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_threshold_reconciles_locks_only_after_enough_requests(self):
         def seed(db):
-            db.executemany("UPDATE proxies SET attempts=?, throttled=?, status=? WHERE id=?", [
-                (150, 120, "healthy", 1),
-                (80, 60, "blocked", 2),
-                (100, 75, "blocked", 3),
+            db.executemany("UPDATE proxies SET attempts=?, throttled=?, connection_errors=?, status=? WHERE id=?", [
+                (150, 60, 60, "healthy", 1),
+                (80, 30, 30, "blocked", 2),
+                (100, 50, 25, "blocked", 3),
             ])
         await self.pool._db(seed)
         await self.pool.configure(block_after_requests=100)
         state = await self.pool.status()
         self.assertEqual(state["block_after_requests"], 100)
+        self.assertEqual(state["block_failure_percent"], 75)
         self.assertEqual([row["status"] for row in state["items"]], ["blocked", "blocked", "pending"])
+
+        await self.pool.configure(block_failure_percent=85)
+        self.assertEqual((await self.pool.status())["items"][0]["status"], "pending")
+        await self.pool.configure(block_failure_percent=75)
+        self.assertEqual((await self.pool.status())["items"][0]["status"], "blocked")
 
         await self.pool.configure(block_after_requests=200)
         self.assertEqual((await self.pool.status())["items"][0]["status"], "blocked")
@@ -130,7 +136,7 @@ class ProxyPoolTests(unittest.IsolatedAsyncioTestCase):
 
         other = VertexProxyPool(self.pool.path)
         for _ in range(11):
-            other._record_attempt("http://user:pass@one.test:8001", 200, 10)
+            other._record_attempt("http://user:pass@one.test:8001", 200)
         await other.stop()
         self.assertEqual((await self.pool.status())["items"][0]["status"], "pending")
 
@@ -195,6 +201,10 @@ class ProxyPoolTests(unittest.IsolatedAsyncioTestCase):
                 else:
                     self.assertEqual((await vertex.non_stream_request(body)).status_code, 200)
             self.assertEqual(len(calls), 1 if after_output else 2)
+        await self.pool.stop()
+        stats = (await self.pool.status())["items"][0]["stats"]
+        self.assertEqual((stats["final_requests"], stats["final_successes"]), (4, 3))
+        self.assertEqual(stats["connection_errors"], 4)
 
     async def test_stream_survives_switch_and_old_connections_drain(self):
         class Stream(httpx.AsyncByteStream):
@@ -242,19 +252,20 @@ class ProxyPoolTests(unittest.IsolatedAsyncioTestCase):
         await self.pool._rotate()
         await self.pool.refresh()
         url = self.pool.state["current_url"]
-        self.pool._record_attempt(url, 200, 200)
-        other._record_attempt(url, 429, 400)
-        other._record_attempt(url, None, 0)
+        self.pool._record_attempt(url, 200)
+        other._record_attempt(url, 429)
+        other._record_attempt(url, None)
         await self.pool.rotate()
         self.assertTrue(await self.pool._claim())
         await self.pool._rotate()
         await asyncio.gather(self.pool.stop(), other.stop())
         state = await self.pool.status()
         self.assertEqual(state["items"][0]["stats"], {
-            "attempts": 3, "successes": 1, "throttled": 1, "connection_errors": 1, "avg_response_ms": 300,
+            "attempts": 3, "successes": 1, "throttled": 1, "connection_errors": 1,
+            "final_requests": 0, "final_successes": 0,
         })
         self.assertEqual(state["current_stats"]["attempts"], 0)
-        self.assertIsNone(state["current_stats"]["avg_response_ms"])
+        self.assertNotIn("avg_response_ms", state["current_stats"])
 
     async def test_high_429_rate_locks_proxy_across_workers_and_skips_it(self):
         other = VertexProxyPool(self.pool.path)
@@ -264,17 +275,17 @@ class ProxyPoolTests(unittest.IsolatedAsyncioTestCase):
         await self.pool.refresh()
         url = self.pool.state["current_url"]
         for _ in range(37):
-            self.pool._record_attempt(url, 429, 10)
-            other._record_attempt(url, 429, 10)
+            self.pool._record_attempt(url, 429)
+            other._record_attempt(url, 429)
         for _ in range(12):
-            self.pool._record_attempt(url, 200, 10)
-            other._record_attempt(url, 200, 10)
-        self.pool._record_attempt(url, 429, 10)
-        other._record_attempt(url, 200, 10)
+            self.pool._record_attempt(url, 200)
+            other._record_attempt(url, 200)
+        self.pool._record_attempt(url, 429)
+        other._record_attempt(url, 200)
         await asyncio.gather(self.pool._stats_task, other._stats_task)
         self.assertEqual((await self.pool.status())["items"][0]["status"], "healthy")
 
-        other._record_attempt(url, 429, 10)
+        other._record_attempt(url, 429)
         await other._stats_task
         state = await self.pool.status()
         self.assertEqual(state["items"][0]["status"], "blocked")

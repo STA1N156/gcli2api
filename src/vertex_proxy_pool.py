@@ -20,7 +20,7 @@ from src.httpx_client import http_client
 
 PROBE_AHEAD_SECONDS = 15
 BLOCK_AFTER_REQUESTS = 100
-_STATS_FIELDS = ("attempts", "successes", "throttled", "connection_errors", "response_ms_sum")
+_STATS_FIELDS = ("attempts", "successes", "throttled", "connection_errors", "final_requests", "final_successes")
 _STATS_SELECT = ", ".join(_STATS_FIELDS)
 _STATS_UPDATE = "UPDATE proxies SET " + ", ".join(f"{key}={key}+?" for key in _STATS_FIELDS) + " WHERE url=?"
 _USAGE_FIELDS = ("requests", "succeeded", "final_429", "attempts", "throttled", "quota", "exhausted", "recovered")
@@ -32,26 +32,22 @@ _USAGE_UPDATE = (
 
 
 def _request_stats(row):
-    stats = {field: row[field] for field in _STATS_FIELDS}
-    responses = stats["attempts"] - stats["connection_errors"]
-    elapsed = stats.pop("response_ms_sum")
-    stats["avg_response_ms"] = round(elapsed / responses) if responses else None
-    return stats
+    return {field: row[field] for field in _STATS_FIELDS}
 
 
 def _reconcile_proxy_locks(db, urls=None):
     if urls is not None and not urls:
         return False
-    minimum = db.execute("SELECT block_after_requests FROM pool WHERE id=1").fetchone()[0]
+    minimum, percent = db.execute("SELECT block_after_requests, block_failure_percent FROM pool WHERE id=1").fetchone()
     suffix = "" if urls is None else " AND url=?"
-    params = [(minimum,)] if urls is None else [(minimum, url) for url in urls]
+    params = [(minimum, percent)] if urls is None else [(minimum, percent, url) for url in urls]
     blocked = db.executemany(
-        "UPDATE proxies SET status='blocked', error='429 率超过 75%，已锁定' "
-        "WHERE status<>'blocked' AND attempts>=? AND throttled*4>attempts*3" + suffix, params,
+        "UPDATE proxies SET status='blocked', error='失败率超过阈值，已锁定' "
+        "WHERE status<>'blocked' AND attempts>=? AND (throttled+connection_errors)*100>attempts*?" + suffix, params,
     ).rowcount
     released = db.executemany(
         "UPDATE proxies SET status='pending', checked_at=0, latency_ms=NULL, error='' "
-        "WHERE status='blocked' AND attempts>=? AND throttled*4<=attempts*3" + suffix, params,
+        "WHERE status='blocked' AND attempts>=? AND (throttled+connection_errors)*100<=attempts*?" + suffix, params,
     ).rowcount
     if blocked:
         db.execute(
@@ -158,6 +154,8 @@ class VertexProxyPool:
                 db.execute("ALTER TABLE pool ADD COLUMN interval_seconds INTEGER NOT NULL DEFAULT 180")
             if "block_after_requests" not in pool_columns:
                 db.execute(f"ALTER TABLE pool ADD COLUMN block_after_requests INTEGER NOT NULL DEFAULT {BLOCK_AFTER_REQUESTS}")
+            if "block_failure_percent" not in pool_columns:
+                db.execute("ALTER TABLE pool ADD COLUMN block_failure_percent REAL NOT NULL DEFAULT 75")
             existing = {row["name"] for row in db.execute("PRAGMA table_info(proxies)")}
             for field in _STATS_FIELDS:
                 if field not in existing:
@@ -194,11 +192,13 @@ class VertexProxyPool:
         await self.refresh()
         return added
 
-    async def configure(self, enabled=None, interval_seconds=None, block_after_requests=None):
+    async def configure(self, enabled=None, interval_seconds=None, block_after_requests=None, block_failure_percent=None):
         if interval_seconds is not None and not 10 <= interval_seconds <= 86400:
             raise ValueError("轮换间隔须为 10～86400 秒")
         if block_after_requests is not None and (type(block_after_requests) is not int or not 1 <= block_after_requests <= 1000000):
             raise ValueError("锁定评估次数须为 1～1000000 的整数")
+        if block_failure_percent is not None and (type(block_failure_percent) not in (int, float) or not 0 <= block_failure_percent <= 100):
+            raise ValueError("失败率阈值须在 0～100% 之间")
         def save(db):
             db.execute("BEGIN IMMEDIATE")
             if enabled and not db.execute("SELECT 1 FROM proxies LIMIT 1").fetchone():
@@ -211,6 +211,9 @@ class VertexProxyPool:
                            "ELSE next_at END, interval_seconds=?", (interval_seconds, interval_seconds))
             if block_after_requests is not None:
                 db.execute("UPDATE pool SET block_after_requests=? WHERE id=1", (block_after_requests,))
+            if block_failure_percent is not None:
+                db.execute("UPDATE pool SET block_failure_percent=? WHERE id=1", (block_failure_percent,))
+            if block_after_requests is not None or block_failure_percent is not None:
                 _reconcile_proxy_locks(db)
         await self._db(save)
         await self.refresh()
@@ -248,7 +251,7 @@ class VertexProxyPool:
                     "page": page, "server_time": time.time()}
         return await self._db(read)
 
-    def _record_attempt(self, proxy, status, elapsed_ms):
+    def _record_attempt(self, proxy, status):
         stats = self._pending_stats[proxy]
         stats["attempts"] += 1
         if status is None:
@@ -256,7 +259,14 @@ class VertexProxyPool:
         else:
             stats["successes"] += 200 <= status < 300
             stats["throttled"] += status == 429
-            stats["response_ms_sum"] += elapsed_ms
+        self._schedule_flush()
+
+    def record_result(self, proxy, status):
+        if not proxy or self.path is None:
+            return
+        stats = self._pending_stats[proxy]
+        stats["final_requests"] += 1
+        stats["final_successes"] += 200 <= status < 300
         self._schedule_flush()
 
     def record_usage(self, model, status, attempts, throttled, quota, exhausted):
@@ -462,25 +472,28 @@ class VertexProxyPool:
                 await client.aclose()
 
     @contextlib.asynccontextmanager
-    async def stream(self, fallback_proxy, timeout, url, **kwargs):
-        # Capture the same pool entry as get_client, even when a rotation happens mid-request.
-        proxy = self.state["current_url"] if self.state["enabled"] else ""
-        async with self.get_client(fallback_proxy, timeout) as client:
-            started = time.monotonic()
+    async def stream(self, fallback_proxy, timeout, url, proxy_context=None, **kwargs):
+        proxy_context = {} if proxy_context is None else proxy_context
+        async with self.get_client(fallback_proxy, timeout, proxy_context) as client:
+            proxy = proxy_context.get("proxy")
             received = False
             try:
                 async with client.stream("POST", url, **kwargs) as response:
                     received = True
                     if proxy:
-                        self._record_attempt(proxy, response.status_code, round((time.monotonic() - started) * 1000))
+                        self._record_attempt(proxy, response.status_code)
                     yield response
             except httpx.HTTPError:
-                if proxy and not received:
-                    self._record_attempt(proxy, None, 0)
+                if proxy:
+                    if not received:
+                        self._record_attempt(proxy, None)
+                    elif response.status_code != 429:
+                        self._pending_stats[proxy]["connection_errors"] += 1
+                        self._schedule_flush()
                 raise
 
     @contextlib.asynccontextmanager
-    async def get_client(self, fallback_proxy, timeout):
+    async def get_client(self, fallback_proxy, timeout, proxy_context=None):
         state = self.state
         if not state["enabled"] or (not state["current_url"] and fallback_proxy):
             async with http_client.get_client(timeout=timeout, use_native_transport=False, http2=True,
@@ -504,6 +517,8 @@ class VertexProxyPool:
                     item[0].headers.pop("Connection", None)
                     self._clients[url] = item
         item[1] += 1
+        if proxy_context is not None:
+            proxy_context["proxy"] = url
         try:
             yield item[0]
         except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ProxyError):
