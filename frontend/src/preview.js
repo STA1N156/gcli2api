@@ -66,7 +66,7 @@ let keys = Array.from({length:86}, (_,i) => ({
   id: String(i), suffix: String(1100+i), project_id:i < 84 ? "sample-" + (i+1) : "", has_proxy:i % 12 === 0,
 }));
 let safety_filters = {};
-const pool = { enabled:true, interval_seconds:90, current_index:86, next_at:now+73, total:320, rotations:405, rounds:1 };
+const pool = { enabled:true, interval_seconds:90, block_after_requests:100, current_index:86, next_at:now+73, total:320, rotations:405, rounds:1 };
 function usage(minutes) {
   const time = Math.floor(Date.now()/1000);
   const step = minutes === 1440 ? 30 : 1;
@@ -143,7 +143,7 @@ export async function respond(config) {
     }
     const stats = id => ({attempts:200, successes:198-id%60, throttled:id%60, connection_errors:2, avg_response_ms:850+id});
     const page = Number(params.page || 1);
-    return result({...pool,server_time,counts:{healthy:304,failed:16},current_stats:stats(pool.current_index),
+    return result({...pool,server_time,current_page:Math.ceil(pool.current_index/50),counts:{healthy:304,failed:16},current_stats:stats(pool.current_index),
       items:Array.from({length: Math.min(50,pool.total-(page-1)*50)}, (_,i) => {
         const id = (page-1)*50+i+1;
         return {id,address:"http://node-"+id+".example:8080",latency_ms:89+id,status:id%20?"healthy":"failed",stats:stats(id)};

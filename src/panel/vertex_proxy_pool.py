@@ -17,6 +17,7 @@ class ImportInput(BaseModel):
 class SettingsInput(BaseModel):
     enabled: bool | None = None
     interval_seconds: int | None = Field(default=None, ge=10, le=86400)
+    block_after_requests: int | None = Field(default=None, ge=1, le=1000000, strict=True)
 
 
 @router.get("")
@@ -39,7 +40,7 @@ async def import_proxies(body: ImportInput):
 @router.put("")
 async def settings(body: SettingsInput):
     try:
-        await vertex_proxy_pool.configure(body.enabled, body.interval_seconds)
+        await vertex_proxy_pool.configure(body.enabled, body.interval_seconds, body.block_after_requests)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
     return await vertex_proxy_pool.status()
@@ -49,3 +50,8 @@ async def settings(body: SettingsInput):
 async def rotate():
     await vertex_proxy_pool.rotate()
     return await vertex_proxy_pool.status()
+
+
+@router.delete("/blocked")
+async def delete_blocked():
+    return {"deleted": await vertex_proxy_pool.delete_blocked()}

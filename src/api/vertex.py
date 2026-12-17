@@ -422,6 +422,7 @@ async def _request(body: dict, streaming: bool, native: bool = False, *, collect
         entry = keys[key_id]
         key = entry["key"]
         endpoint = GLOBAL_ENDPOINT.format(project_id=entry["project_id"])
+        emitted = False
         try:
             async with vertex_proxy_pool.stream(
                 entry.get("proxy_url") or global_proxy, timeout, f"{endpoint}/{model}:{method}",
@@ -481,11 +482,13 @@ async def _request(body: dict, streaming: bool, native: bool = False, *, collect
                             break
                         if not raw:
                             continue
-                        if processor:
+                        if processor or not emitted:
                             data = json.loads(raw)
                             if not isinstance(data, dict):
                                 raise ValueError("Invalid Vertex Express stream event")
+                        if processor:
                             if "error" in data:
+                                emitted = True
                                 yield finish(_error(502, "Vertex Express returned a stream error"))
                                 return
                             if isinstance(data.get("usageMetadata"), dict):
@@ -497,6 +500,7 @@ async def _request(body: dict, streaming: bool, native: bool = False, *, collect
                                     message = f"Google Vertex 未返回候选回复（{reason}）"
                                     if reason == "PROHIBITED_CONTENT":
                                         message = "Google Vertex 因涉及儿童性虐待内容 / 涉未成年人色情与剥削材料（CSAM）未返回回复"
+                                    emitted = True
                                     yield finish(_error(400, message))
                                     return
                             data = processor.convert(data)
@@ -504,11 +508,12 @@ async def _request(body: dict, streaming: bool, native: bool = False, *, collect
                                 continue
                             raw = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
                         event = f"data: {raw}\n\n".encode()
-                        if not has_output:
+                        if not emitted:
                             initial_events.append(event)
                             if not has_visible_model_output_payload(data, include_thought=not collecting):
                                 continue
                             has_output = True
+                            emitted = True
                             for buffered in initial_events:
                                 yield buffered
                             initial_events.clear()
@@ -516,7 +521,9 @@ async def _request(body: dict, streaming: bool, native: bool = False, *, collect
                             yield event
                     if processor and processor.pending:
                         for buffered in initial_events:
+                            emitted = True
                             yield buffered
+                        initial_events.clear()
                         unfinished = processor.pending_replies | processor.pending_tools.keys()
                         unfinished -= processor.finished_candidates
                         if unfinished:
@@ -525,19 +532,26 @@ async def _request(body: dict, streaming: bool, native: bool = False, *, collect
                             ]}
                             if usage_metadata:
                                 final["usageMetadata"] = usage_metadata
+                            emitted = True
                             yield f"data: {json.dumps(final)}\n\n".encode()
                     elif not has_output:
                         log.warning(f"[VERTEX] {model} 流结束时没有返回可用内容")
+                        emitted = True
                         yield finish(build_empty_model_output_response())
                         return
+                    for buffered in initial_events:
+                        emitted = True
+                        yield buffered
+                    emitted = True
                     yield finish(b"data: [DONE]\n\n")
                     return
         except PoolUnavailable as exc:
             result = _error(503, str(exc))
             break
         except (httpx.HTTPError, ValueError):
-            result = _error(502, "Vertex Express connection or response error")
-            break
+            status = 502
+            result = _error(status, "Vertex Express connection or response error")
+            retry_key = not emitted
 
         if not retry_key:
             break

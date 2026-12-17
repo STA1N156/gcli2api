@@ -18,8 +18,10 @@ export default function VertexProxyPool() {
   const [notice, setNotice] = useState("");
   const [now, setNow] = useState(Date.now() / 1000);
   const [interval, setIntervalSeconds] = useState(null);
+  const [blockAfter, setBlockAfter] = useState(null);
   const fileInput = useRef(null);
-  const locate = useRef(false);
+  const locate = useRef(true);
+  const initialPage = useRef(true);
   const clockOffset = useRef(0);
 
   useEffect(() => {
@@ -38,6 +40,14 @@ export default function VertexProxyPool() {
       try {
         const { data } = await api.get(endpoint, { params: { page }, signal: controller.signal });
         if (!closed) {
+          if (initialPage.current && data.current_index) {
+            initialPage.current = false;
+            locate.current = true;
+            if (data.current_page && data.current_page !== page) {
+              setPage(data.current_page);
+              return;
+            }
+          }
           clockOffset.current = data.server_time - Date.now() / 1000;
           setData(data);
           setError("");
@@ -106,11 +116,21 @@ export default function VertexProxyPool() {
       </div>
       <form className="proxy-pool-interval" onSubmit={async event => {
         event.preventDefault();
-        if (await action(() => api.put(endpoint, { interval_seconds: Number(interval ?? data.interval_seconds) }), "轮换间隔已保存")) setIntervalSeconds(null);
+        const settings = {};
+        if (interval !== null) settings.interval_seconds = Number(interval);
+        if (blockAfter !== null) settings.block_after_requests = Number(blockAfter);
+        if (await action(() => api.put(endpoint, settings), "设置已保存")) {
+          setIntervalSeconds(null);
+          setBlockAfter(null);
+        }
       }}>
         <label htmlFor="proxy-rotation-interval">轮换间隔</label>
         <input id="proxy-rotation-interval" type="number" className="input" min={10} max={86400} step={1} required value={interval ?? data?.interval_seconds ?? 180} onChange={event => setIntervalSeconds(event.target.value)} />
-        <span>秒</span><button className="btn btn-secondary" disabled={busy || !data || interval === null}>保存</button>
+        <span>秒</span>
+        <label htmlFor="proxy-block-after">锁定评估门槛</label>
+        <input id="proxy-block-after" type="number" className="input" min={1} max={1000000} step={1} required value={blockAfter ?? data?.block_after_requests ?? 100} onChange={event => setBlockAfter(event.target.value)} />
+        <span>次 · 429 &gt; 75%</span>
+        <button className="btn btn-secondary" disabled={busy || !data || (interval === null && blockAfter === null)}>保存</button>
       </form>
       <div className="proxy-pool-metrics">
         <div><ArrowRight size={18} /><span>当前代理</span><strong>{data?.current_index ? `#${data.current_index}` : data?.rotations ? "等待新列表接替" : "—"}<small> / {data?.total || 0}</small></strong></div>
@@ -156,7 +176,7 @@ export default function VertexProxyPool() {
       <section className="card proxy-pool-list">
         <div className="section-bar"><h2 className="section-title">代理队列 <small>{data?.total || 0} 条</small></h2>
           {running && data?.current_index && <button className="quiet-link" onClick={() => {
-            const target = Math.ceil(data.current_index / 50);
+            const target = data.current_page || 1;
             if (page === target) document.getElementById("proxy-current")?.scrollIntoView({block: "center"});
             else { locate.current = true; setPage(target); }
           }}>定位当前 #{data.current_index}</button>}</div>

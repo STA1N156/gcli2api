@@ -98,6 +98,104 @@ class ProxyPoolTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(updated["current_index"], original["current_index"])
         self.assertAlmostEqual(updated["next_at"], original["next_at"] - 120)
 
+    async def test_delete_blocked_preserves_other_proxies_and_rotation(self):
+        self.pool._probe = AsyncMock(return_value=(True, 10, ""))
+        self.assertTrue(await self.pool._claim())
+        await self.pool._rotate()
+        await self.pool._db(lambda db: db.execute("UPDATE proxies SET status='blocked' WHERE id=2"))
+        before = await self.pool.status()
+        self.assertEqual(await self.pool.delete_blocked(), 1)
+        after = await self.pool.status()
+        self.assertEqual([row["id"] for row in after["items"]], [1, 3])
+        for field in ("current_index", "next_index", "next_at", "interval_seconds"):
+            self.assertEqual(after[field], before[field])
+
+    async def test_threshold_reconciles_locks_only_after_enough_requests(self):
+        def seed(db):
+            db.executemany("UPDATE proxies SET attempts=?, throttled=?, status=? WHERE id=?", [
+                (150, 120, "healthy", 1),
+                (80, 60, "blocked", 2),
+                (100, 75, "blocked", 3),
+            ])
+        await self.pool._db(seed)
+        await self.pool.configure(block_after_requests=100)
+        state = await self.pool.status()
+        self.assertEqual(state["block_after_requests"], 100)
+        self.assertEqual([row["status"] for row in state["items"]], ["blocked", "blocked", "pending"])
+
+        await self.pool.configure(block_after_requests=200)
+        self.assertEqual((await self.pool.status())["items"][0]["status"], "blocked")
+        await self.pool.configure(block_after_requests=50)
+        self.assertEqual([row["status"] for row in (await self.pool.status())["items"]], ["blocked", "pending", "pending"])
+
+        other = VertexProxyPool(self.pool.path)
+        for _ in range(11):
+            other._record_attempt("http://user:pass@one.test:8001", 200, 10)
+        await other.stop()
+        self.assertEqual((await self.pool.status())["items"][0]["status"], "pending")
+
+    async def test_current_page_accounts_for_deleted_proxies(self):
+        await self.pool.import_proxies("\n".join(f"proxy{i}.test:8080" for i in range(60)), replace=True)
+        await self.pool._db(lambda db: db.execute("UPDATE pool SET current_index=60"))
+        self.assertEqual((await self.pool.status())["current_page"], 2)
+        await self.pool._db(lambda db: db.execute("DELETE FROM proxies WHERE id<=20"))
+        self.assertEqual((await self.pool.status())["current_page"], 1)
+
+    async def test_connection_retry_stops_once_output_is_emitted(self):
+        class BrokenStream(httpx.AsyncByteStream):
+            def __init__(self, chunk):
+                self.chunk = chunk
+
+            async def __aiter__(self):
+                yield self.chunk
+                raise httpx.ReadError("Disconnected")
+
+        output = b'data: {"candidates":[{"content":{"parts":[{"text":"OK"}]}}]}\n\n'
+        metadata = b'data: {"responseId":"discarded-attempt"}\n\n'
+        proxy = "http://user:pass@one.test:8001"
+        for prefix, streaming, after_output in [
+            ("vertex/", False, False), ("vertex/", True, False),
+            ("流式抗截断/", True, False), ("vertex/", True, True),
+        ]:
+            calls = []
+
+            def upstream(request):
+                calls.append(request)
+                if len(calls) == 1:
+                    if not streaming:
+                        raise httpx.ConnectError("Disconnected")
+                    return httpx.Response(200, stream=BrokenStream(output if after_output else metadata))
+                return httpx.Response(200, content=output) if streaming else httpx.Response(200, json={"text": "OK"})
+
+            self.pool.state.update(current_url=proxy)
+            previous = self.pool._clients.pop(proxy, None)
+            if previous:
+                await previous[0].aclose()
+            self.pool._clients[proxy] = [httpx.AsyncClient(transport=httpx.MockTransport(upstream)), 0]
+            body = {"model": prefix + "gemini-4-argon", "request": {"contents": []}}
+            with patch.multiple(
+                vertex, vertex_proxy_pool=self.pool, _key_cursor=iter(range(10)),
+                get_keys=AsyncMock(return_value={i: {"key": str(i), "project_id": "test"} for i in range(2)}),
+                get_vertex_max_retry_credentials=AsyncMock(return_value=2),
+                get_vertex_retries_per_key=AsyncMock(return_value=0),
+                get_credential_retry_interval=AsyncMock(return_value=0),
+                get_vertex_429_backoff_step=AsyncMock(return_value=.5),
+                get_config_value=AsyncMock(return_value=False),
+                get_empty_output_error_enabled=AsyncMock(return_value=True),
+                get_return_thoughts_to_frontend=AsyncMock(return_value=False),
+                get_proxy_config=AsyncMock(return_value=None), get_safety_filters=AsyncMock(return_value={}),
+            ):
+                if streaming:
+                    events = [event async for event in vertex.stream_request(body)]
+                    text = b"".join(event for event in events if isinstance(event, bytes))
+                    self.assertEqual(text.count(b'OK'), 1)
+                    self.assertNotIn(b"discarded-attempt", text)
+                    if after_output:
+                        self.assertEqual(events[-1].status_code, 502)
+                else:
+                    self.assertEqual((await vertex.non_stream_request(body)).status_code, 200)
+            self.assertEqual(len(calls), 1 if after_output else 2)
+
     async def test_stream_survives_switch_and_old_connections_drain(self):
         class Stream(httpx.AsyncByteStream):
             async def __aiter__(self):
@@ -165,12 +263,14 @@ class ProxyPoolTests(unittest.IsolatedAsyncioTestCase):
         await self.pool._rotate()
         await self.pool.refresh()
         url = self.pool.state["current_url"]
-        for _ in range(48):
+        for _ in range(37):
             self.pool._record_attempt(url, 429, 10)
             other._record_attempt(url, 429, 10)
         for _ in range(12):
             self.pool._record_attempt(url, 200, 10)
             other._record_attempt(url, 200, 10)
+        self.pool._record_attempt(url, 429, 10)
+        other._record_attempt(url, 200, 10)
         await asyncio.gather(self.pool._stats_task, other._stats_task)
         self.assertEqual((await self.pool.status())["items"][0]["status"], "healthy")
 
@@ -178,7 +278,7 @@ class ProxyPoolTests(unittest.IsolatedAsyncioTestCase):
         await other._stats_task
         state = await self.pool.status()
         self.assertEqual(state["items"][0]["status"], "blocked")
-        self.assertEqual(state["items"][0]["stats"]["attempts"], 121)
+        self.assertEqual(state["items"][0]["stats"]["attempts"], 101)
         self.assertIsNone(state["current_index"])
 
         for expected in (2, 3, 2):
