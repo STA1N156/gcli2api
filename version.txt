@@ -1,4 +1,4 @@
-full_hash=8f945b9cf1c3f98bf7c117e165bb9c5981de9152
-short_hash=8f945b9
-message=feat(vertex): lock proxies with sustained 429 failures and refresh panel
-date=2026-12-16 00:27:23 +0800
+full_hash=685110c1adbcca36e11e4cd23fd8fadf06e33e83
+short_hash=685110c
+message=fix(vertex): lock proxies after 120 requests above 80 percent 429s
+date=2026-12-17 10:09:36 +0800
