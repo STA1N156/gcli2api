@@ -1,4 +1,4 @@
-full_hash=ee7eced6cec7d9ea4fc2c04b4dbb882282408d5c
-short_hash=ee7eced
-message=feat(antigravity): align requests with official CLI 1.6.0
-date=2026-12-18 04:16:13 +0800
+full_hash=a40a8842d38a458929e2056f6593b0f739d66279
+short_hash=a40a884
+message=feat(vertex): reset proxy statistics without unlocking
+date=2026-12-20 04:08:46 +0800
