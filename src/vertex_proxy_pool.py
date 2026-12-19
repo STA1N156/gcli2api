@@ -103,6 +103,7 @@ class VertexProxyPool:
         self._last_status = {}
         self._stats_task = None
         self._stopping = asyncio.Event()
+        self._stats_epoch = 0
 
     async def _db(self, operation):
         def run():
@@ -143,6 +144,7 @@ class VertexProxyPool:
                 lease_until REAL NOT NULL DEFAULT 0, checking INTEGER,
                 rounds INTEGER NOT NULL DEFAULT 0, rotations INTEGER NOT NULL DEFAULT 0,
                 interval_seconds INTEGER NOT NULL DEFAULT 180,
+                stats_epoch INTEGER NOT NULL DEFAULT 0,
                 last_error TEXT NOT NULL DEFAULT ''
             );
             INSERT OR IGNORE INTO pool(id) VALUES(1);
@@ -156,6 +158,8 @@ class VertexProxyPool:
                 db.execute(f"ALTER TABLE pool ADD COLUMN block_after_requests INTEGER NOT NULL DEFAULT {BLOCK_AFTER_REQUESTS}")
             if "block_failure_percent" not in pool_columns:
                 db.execute("ALTER TABLE pool ADD COLUMN block_failure_percent REAL NOT NULL DEFAULT 75")
+            if "stats_epoch" not in pool_columns:
+                db.execute("ALTER TABLE pool ADD COLUMN stats_epoch INTEGER NOT NULL DEFAULT 0")
             existing = {row["name"] for row in db.execute("PRAGMA table_info(proxies)")}
             for field in _STATS_FIELDS:
                 if field not in existing:
@@ -170,6 +174,7 @@ class VertexProxyPool:
 
     async def refresh(self):
         self.state = await self._db(lambda db: dict(db.execute("SELECT * FROM pool").fetchone()))
+        self._stats_epoch = int(self.state.get("stats_epoch", 0))
         await self._retire_clients()
 
     async def import_proxies(self, text, replace=False):
@@ -226,6 +231,19 @@ class VertexProxyPool:
         deleted = await self._db(lambda db: db.execute("DELETE FROM proxies WHERE status='blocked'").rowcount)
         await self.refresh()
         return deleted
+
+    async def reset_stats(self):
+        def reset(db):
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("UPDATE proxies SET attempts=0, successes=0, throttled=0, connection_errors=0, final_requests=0, final_successes=0")
+            db.execute("DELETE FROM vertex_usage")
+            db.execute("DELETE FROM vertex_outcomes")
+            db.execute("UPDATE pool SET stats_epoch=stats_epoch+1")
+        await self._db(reset)
+        self._pending_stats.clear()
+        self._pending_usage.clear()
+        self._last_status.clear()
+        await self.refresh()
 
     async def status(self, page=1):
         def read(db):
@@ -324,6 +342,9 @@ class VertexProxyPool:
                 outcomes, self._last_status = self._last_status, {}
 
                 def save(db):
+                    epoch = db.execute("SELECT stats_epoch FROM pool WHERE id=1").fetchone()[0]
+                    if epoch != self._stats_epoch:
+                        return ("stale", epoch)
                     if batch:
                         db.executemany(_STATS_UPDATE, [(*(c[k] for k in _STATS_FIELDS), p) for p, c in batch.items()])
                     locks_changed = _reconcile_proxy_locks(db, batch)
@@ -341,7 +362,11 @@ class VertexProxyPool:
                         db.execute("DELETE FROM vertex_outcomes WHERE MAX(ok,limited,denied) <= ?", (cutoff,))
                     return locks_changed
                 try:
-                    locks_changed = await self._db(save)
+                    save_result = await self._db(save)
+                    if isinstance(save_result, tuple):
+                        self._stats_epoch = save_result[1]
+                        continue
+                    locks_changed = save_result
                 except sqlite3.Error:
                     for proxy, counts in batch.items():
                         self._pending_stats[proxy].update(counts)
