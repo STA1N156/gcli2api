@@ -1,4 +1,4 @@
-full_hash=a40a8842d38a458929e2056f6593b0f739d66279
-short_hash=a40a884
-message=feat(vertex): reset proxy statistics without unlocking
-date=2026-12-20 04:08:46 +0800
+full_hash=3065df3af3a5b0c7d870b790c70110df6f83e8b3
+short_hash=3065df3
+message=fix(vertex): skip failing proxies without permanent locks
+date=2026-12-27 07:16:42 +0800
