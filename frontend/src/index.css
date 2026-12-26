@@ -228,7 +228,8 @@ tbody tr:hover { background:rgb(var(--primary) / .035) }
 .proxy-pool-number { color:var(--muted); margin-right:8px; font-size:12px }
 .proxy-pool-table code { font-size:12px; overflow-wrap:anywhere }
 .proxy-pool-table small { display:block; color:var(--muted) }
-.proxy-pool-health.failed,.proxy-pool-health.blocked { color:var(--red) }
+.proxy-pool-health.failed { color:var(--red) }
+.proxy-pool-health.skipped { color:var(--amber) }
 .proxy-pool-active { margin-right:12px; font-weight:600 }
 .proxy-pool-table td[data-label] { font-variant-numeric:tabular-nums; white-space:nowrap }
 

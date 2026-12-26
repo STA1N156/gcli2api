@@ -98,47 +98,34 @@ class ProxyPoolTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(updated["current_index"], original["current_index"])
         self.assertAlmostEqual(updated["next_at"], original["next_at"] - 120)
 
-    async def test_delete_blocked_preserves_other_proxies_and_rotation(self):
+    async def test_existing_locks_are_released_without_losing_stats(self):
+        await self.pool._db(lambda db: db.execute(
+            "UPDATE proxies SET status='blocked', attempts=150, throttled=140 WHERE id=2"))
+        worker = VertexProxyPool(self.pool.path)
+        await worker.start()
+        await worker.stop()
+        row = (await self.pool.status())["items"][1]
+        self.assertEqual(row["status"], "pending")
+        self.assertEqual(row["stats"]["attempts"], 150)
+        self.assertEqual(row["stats"]["throttled"], 140)
+
+    async def test_skip_uses_current_visit_and_combines_connection_failures(self):
+        await self.pool._db(lambda db: db.execute(
+            "UPDATE proxies SET attempts=1000, throttled=900 WHERE id=1"))
         self.pool._probe = AsyncMock(return_value=(True, 10, ""))
         self.assertTrue(await self.pool._claim())
         await self.pool._rotate()
-        await self.pool._db(lambda db: db.execute("UPDATE proxies SET status='blocked' WHERE id=2"))
-        before = await self.pool.status()
-        self.assertEqual(await self.pool.delete_blocked(), 1)
-        after = await self.pool.status()
-        self.assertEqual([row["id"] for row in after["items"]], [1, 3])
-        for field in ("current_index", "next_index", "next_at", "interval_seconds"):
-            self.assertEqual(after[field], before[field])
-
-    async def test_threshold_reconciles_locks_only_after_enough_requests(self):
-        def seed(db):
-            db.executemany("UPDATE proxies SET attempts=?, throttled=?, connection_errors=?, status=? WHERE id=?", [
-                (150, 60, 60, "healthy", 1),
-                (80, 30, 30, "blocked", 2),
-                (100, 50, 25, "blocked", 3),
-            ])
-        await self.pool._db(seed)
+        await self.pool._db(lambda db: db.execute(
+            "UPDATE proxies SET attempts=1099, throttled=960, connection_errors=20 WHERE id=1"))
+        await self.pool.configure(block_after_requests=100)
+        self.assertEqual((await self.pool.status())["items"][0]["status"], "healthy")
+        await self.pool._db(lambda db: db.execute("UPDATE proxies SET attempts=1100 WHERE id=1"))
         await self.pool.configure(block_after_requests=100)
         state = await self.pool.status()
-        self.assertEqual(state["block_after_requests"], 100)
-        self.assertEqual(state["block_failure_percent"], 75)
-        self.assertEqual([row["status"] for row in state["items"]], ["blocked", "blocked", "pending"])
-
-        await self.pool.configure(block_failure_percent=85)
-        self.assertEqual((await self.pool.status())["items"][0]["status"], "pending")
-        await self.pool.configure(block_failure_percent=75)
-        self.assertEqual((await self.pool.status())["items"][0]["status"], "blocked")
-
-        await self.pool.configure(block_after_requests=200)
-        self.assertEqual((await self.pool.status())["items"][0]["status"], "blocked")
-        await self.pool.configure(block_after_requests=50)
-        self.assertEqual([row["status"] for row in (await self.pool.status())["items"]], ["blocked", "pending", "pending"])
-
-        other = VertexProxyPool(self.pool.path)
-        for _ in range(11):
-            other._record_attempt("http://user:pass@one.test:8001", 200)
-        await other.stop()
-        self.assertEqual((await self.pool.status())["items"][0]["status"], "pending")
+        self.assertEqual(state["items"][0]["status"], "skipped")
+        self.assertEqual(state["current_index"], 1)
+        self.assertEqual(state["next_at"], 0)
+        self.assertEqual(state["items"][0]["stats"]["attempts"], 1100)
 
     async def test_current_page_accounts_for_deleted_proxies(self):
         await self.pool.import_proxies("\n".join(f"proxy{i}.test:8080" for i in range(60)), replace=True)
@@ -267,7 +254,7 @@ class ProxyPoolTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(state["current_stats"]["attempts"], 0)
         self.assertNotIn("avg_response_ms", state["current_stats"])
 
-    async def test_high_429_rate_locks_proxy_across_workers_and_skips_it(self):
+    async def test_high_429_rate_skips_across_workers_and_reuses_next_round(self):
         other = VertexProxyPool(self.pool.path)
         self.pool._probe = AsyncMock(return_value=(True, 10, ""))
         self.assertTrue(await self.pool._claim())
@@ -288,15 +275,19 @@ class ProxyPoolTests(unittest.IsolatedAsyncioTestCase):
         other._record_attempt(url, 429)
         await other._stats_task
         state = await self.pool.status()
-        self.assertEqual(state["items"][0]["status"], "blocked")
+        self.assertEqual(state["items"][0]["status"], "skipped")
         self.assertEqual(state["items"][0]["stats"]["attempts"], 101)
-        self.assertIsNone(state["current_index"])
+        self.assertEqual(state["current_index"], 1)
 
-        for expected in (2, 3, 2):
+        for expected in (2, 3, 1):
             self.assertTrue(await self.pool._claim())
             await self.pool._rotate()
             self.assertEqual((await self.pool.status())["current_index"], expected)
             await self.pool.rotate()
+        await self.pool.configure(block_after_requests=100)
+        state = await self.pool.status()
+        self.assertEqual(state["items"][0]["status"], "healthy")
+        self.assertEqual(state["items"][0]["stats"]["attempts"], 101)
         await other.stop()
 
     async def test_429_waits_increase_and_respect_retry_after(self):

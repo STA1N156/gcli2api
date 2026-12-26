@@ -53,11 +53,6 @@ async def rotate():
     return await vertex_proxy_pool.status()
 
 
-@router.delete("/blocked")
-async def delete_blocked():
-    return {"deleted": await vertex_proxy_pool.delete_blocked()}
-
-
 @router.post("/reset-stats")
 async def reset_stats():
     await vertex_proxy_pool.reset_stats()

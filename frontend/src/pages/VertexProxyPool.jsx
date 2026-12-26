@@ -3,7 +3,7 @@ import { ArrowRight, CheckCircle2, Clock3, FileUp, Loader2, Pause, Play, Refresh
 import api, { errorText } from "../api";
 
 const endpoint = "/vertex/proxy-pool";
-const names = { pending: "待检查", healthy: "连通", failed: "异常", blocked: "已锁定" };
+const names = { pending: "待检查", healthy: "连通", failed: "异常", skipped: "本轮跳过" };
 const rate = (count, total) => total ? `${(100 * count / total).toFixed(1)}%` : "—";
 const latency = ms => ms == null ? "—" : ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(2)} s`;
 
@@ -130,7 +130,7 @@ export default function VertexProxyPool() {
         <label htmlFor="proxy-rotation-interval">轮换间隔</label>
         <input id="proxy-rotation-interval" type="number" className="input" min={10} max={86400} step={1} required value={interval ?? data?.interval_seconds ?? 180} onChange={event => setIntervalSeconds(event.target.value)} />
         <span>秒</span>
-        <label htmlFor="proxy-block-after">锁定评估门槛</label>
+        <label htmlFor="proxy-block-after">本轮跳过门槛</label>
         <input id="proxy-block-after" type="number" className="input" min={1} max={1000000} step={1} required value={blockAfter ?? data?.block_after_requests ?? 100} onChange={event => setBlockAfter(event.target.value)} />
         <span>次</span>
         <label htmlFor="proxy-failure-percent">失败率上限</label>
@@ -145,7 +145,7 @@ export default function VertexProxyPool() {
         <div><CheckCircle2 size={18} /><span>累计切换</span><strong>{data?.rotations || 0}<small> 次</small></strong></div>
       </div>
       <div className="proxy-pool-track"><span style={{ width: `${progress}%` }} /></div>
-      <div className="proxy-pool-track-note"><span>1 → {data?.total || "末尾"} → 1 · 已遍历 {data?.rounds || 0} 轮</span><span>{data?.checking ? `正在检查 #${data.checking}` : `异常 ${data?.counts.failed || 0} 条 · 锁定 ${data?.counts.blocked || 0} 条`}</span></div>
+      <div className="proxy-pool-track-note"><span>1 → {data?.total || "末尾"} → 1 · 已遍历 {data?.rounds || 0} 轮</span><span>{data?.checking ? `正在检查 #${data.checking}` : `异常 ${data?.counts.failed || 0} 条 · 跳过 ${data?.counts.skipped || 0} 条`}</span></div>
       {running && current && <div className="proxy-request-stats" aria-label="当前代理累计统计">
         <div>当前代理请求数<strong>{current.attempts.toLocaleString()}</strong></div>
         <div>HTTP 成功率<strong>{rate(current.successes, current.attempts)}</strong></div>

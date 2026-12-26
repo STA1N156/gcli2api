@@ -19,7 +19,7 @@ from src.agy_transport import normalize_proxy_url
 from src.httpx_client import http_client
 
 PROBE_AHEAD_SECONDS = 15
-BLOCK_AFTER_REQUESTS = 100
+SKIP_AFTER_REQUESTS = 100
 _STATS_FIELDS = ("attempts", "successes", "throttled", "connection_errors", "final_requests", "final_successes")
 _STATS_SELECT = ", ".join(_STATS_FIELDS)
 _STATS_UPDATE = "UPDATE proxies SET " + ", ".join(f"{key}={key}+?" for key in _STATS_FIELDS) + " WHERE url=?"
@@ -35,29 +35,22 @@ def _request_stats(row):
     return {field: row[field] for field in _STATS_FIELDS}
 
 
-def _reconcile_proxy_locks(db, urls=None):
-    if urls is not None and not urls:
+def _skip_failing_proxy(db):
+    current = db.execute(
+        "SELECT p.current_url, p.block_after_requests, p.block_failure_percent, "
+        "v.attempts-p.sample_attempts AS attempts, "
+        "v.throttled+v.connection_errors-p.sample_failures AS failures "
+        "FROM pool p JOIN proxies v ON v.url=p.current_url "
+        "WHERE p.enabled=1 AND v.status='healthy'"
+    ).fetchone()
+    if (current is None or current["attempts"] < current["block_after_requests"]
+            or current["failures"] * 100 <= current["attempts"] * current["block_failure_percent"]):
         return False
-    minimum, percent = db.execute("SELECT block_after_requests, block_failure_percent FROM pool WHERE id=1").fetchone()
-    suffix = "" if urls is None else " AND url=?"
-    params = [(minimum, percent)] if urls is None else [(minimum, percent, url) for url in urls]
-    blocked = db.executemany(
-        "UPDATE proxies SET status='blocked', error='失败率超过阈值，已锁定' "
-        "WHERE status<>'blocked' AND attempts>=? AND (throttled+connection_errors)*100>attempts*?" + suffix, params,
-    ).rowcount
-    released = db.executemany(
-        "UPDATE proxies SET status='pending', checked_at=0, latency_ms=NULL, error='' "
-        "WHERE status='blocked' AND attempts>=? AND (throttled+connection_errors)*100<=attempts*?" + suffix, params,
-    ).rowcount
-    if blocked:
-        db.execute(
-            "UPDATE pool SET current_url='', current_index=NULL, next_at=0, retry_at=0, "
-            "owner='', lease_until=0, checking=NULL, last_error='当前代理已锁定，正在切换' "
-            "WHERE current_url IN (SELECT url FROM proxies WHERE status='blocked')"
-        )
-    if released:
-        db.execute("UPDATE pool SET retry_at=0 WHERE enabled=1")
-    return bool(blocked or released)
+    db.execute("UPDATE proxies SET status='skipped', error='本轮失败率超过阈值，已跳过' WHERE url=?",
+               (current["current_url"],))
+    # Keep the old connection alive until the checked replacement is ready.
+    db.execute("UPDATE pool SET next_at=0, retry_at=0, last_error='当前代理失败率较高，正在切换'")
+    return True
 
 
 def parse_proxies(text: str) -> list[str]:
@@ -155,7 +148,7 @@ class VertexProxyPool:
             if "interval_seconds" not in pool_columns:
                 db.execute("ALTER TABLE pool ADD COLUMN interval_seconds INTEGER NOT NULL DEFAULT 180")
             if "block_after_requests" not in pool_columns:
-                db.execute(f"ALTER TABLE pool ADD COLUMN block_after_requests INTEGER NOT NULL DEFAULT {BLOCK_AFTER_REQUESTS}")
+                db.execute(f"ALTER TABLE pool ADD COLUMN block_after_requests INTEGER NOT NULL DEFAULT {SKIP_AFTER_REQUESTS}")
             if "block_failure_percent" not in pool_columns:
                 db.execute("ALTER TABLE pool ADD COLUMN block_failure_percent REAL NOT NULL DEFAULT 75")
             if "stats_epoch" not in pool_columns:
@@ -164,7 +157,15 @@ class VertexProxyPool:
             for field in _STATS_FIELDS:
                 if field not in existing:
                     db.execute(f"ALTER TABLE proxies ADD COLUMN {field} INTEGER NOT NULL DEFAULT 0")
-            _reconcile_proxy_locks(db)
+            for field in ("sample_attempts", "sample_failures"):
+                if field not in pool_columns:
+                    db.execute(f"ALTER TABLE pool ADD COLUMN {field} INTEGER NOT NULL DEFAULT 0")
+            if "sample_attempts" not in pool_columns:
+                db.execute("UPDATE pool SET sample_attempts=COALESCE((SELECT attempts FROM proxies WHERE url=current_url),0), "
+                           "sample_failures=COALESCE((SELECT throttled+connection_errors FROM proxies WHERE url=current_url),0)")
+            released = db.execute("UPDATE proxies SET status='pending', checked_at=0, latency_ms=NULL, error='' WHERE status='blocked'").rowcount
+            if released:
+                db.execute("UPDATE pool SET retry_at=0, next_at=CASE WHEN current_url='' THEN 0 ELSE next_at END")
         await self._db(migrate)
         if os.name != "nt":
             os.chmod(self.path, 0o600)
@@ -186,7 +187,7 @@ class VertexProxyPool:
                 db.execute("DELETE FROM proxies")
                 # Keep the old working proxy until its checked replacement is ready.
                 db.execute("UPDATE pool SET current_index=NULL, next_index=1, rounds=0, "
-                           "next_at=0, retry_at=0, owner='', lease_until=0, checking=NULL")
+                           "next_at=0, retry_at=0, owner='', lease_until=0, checking=NULL, sample_attempts=0, sample_failures=0")
             existing = {row[0] for row in db.execute("SELECT url FROM proxies")}
             new = [url for url in urls if url not in existing]
             if len(existing) + len(new) > 10000:
@@ -201,7 +202,7 @@ class VertexProxyPool:
         if interval_seconds is not None and not 10 <= interval_seconds <= 86400:
             raise ValueError("轮换间隔须为 10～86400 秒")
         if block_after_requests is not None and (type(block_after_requests) is not int or not 1 <= block_after_requests <= 1000000):
-            raise ValueError("锁定评估次数须为 1～1000000 的整数")
+            raise ValueError("跳过评估次数须为 1～1000000 的整数")
         if block_failure_percent is not None and (type(block_failure_percent) not in (int, float) or not 0 <= block_failure_percent <= 100):
             raise ValueError("失败率阈值须在 0～100% 之间")
         def save(db):
@@ -219,7 +220,7 @@ class VertexProxyPool:
             if block_failure_percent is not None:
                 db.execute("UPDATE pool SET block_failure_percent=? WHERE id=1", (block_failure_percent,))
             if block_after_requests is not None or block_failure_percent is not None:
-                _reconcile_proxy_locks(db)
+                _skip_failing_proxy(db)
         await self._db(save)
         await self.refresh()
 
@@ -227,18 +228,13 @@ class VertexProxyPool:
         await self._db(lambda db: db.execute("UPDATE pool SET next_at=0, retry_at=0 WHERE enabled=1"))
         await self.refresh()
 
-    async def delete_blocked(self):
-        deleted = await self._db(lambda db: db.execute("DELETE FROM proxies WHERE status='blocked'").rowcount)
-        await self.refresh()
-        return deleted
-
     async def reset_stats(self):
         def reset(db):
             db.execute("BEGIN IMMEDIATE")
             db.execute("UPDATE proxies SET attempts=0, successes=0, throttled=0, connection_errors=0, final_requests=0, final_successes=0")
             db.execute("DELETE FROM vertex_usage")
             db.execute("DELETE FROM vertex_outcomes")
-            db.execute("UPDATE pool SET stats_epoch=stats_epoch+1")
+            db.execute("UPDATE pool SET stats_epoch=stats_epoch+1, sample_attempts=0, sample_failures=0")
         await self._db(reset)
         self._pending_stats.clear()
         self._pending_usage.clear()
@@ -347,7 +343,7 @@ class VertexProxyPool:
                         return ("stale", epoch)
                     if batch:
                         db.executemany(_STATS_UPDATE, [(*(c[k] for k in _STATS_FIELDS), p) for p, c in batch.items()])
-                    locks_changed = _reconcile_proxy_locks(db, batch)
+                    skipped = _skip_failing_proxy(db)
                     if usage:
                         db.executemany(_USAGE_UPDATE, [(*key, *(c[k] for k in _USAGE_FIELDS)) for key, c in usage.items()])
                     if outcomes:
@@ -360,13 +356,13 @@ class VertexProxyPool:
                         cutoff = int(time.time()) // 60 - 1440
                         db.execute("DELETE FROM vertex_usage WHERE minute <= ?", (cutoff,))
                         db.execute("DELETE FROM vertex_outcomes WHERE MAX(ok,limited,denied) <= ?", (cutoff,))
-                    return locks_changed
+                    return skipped
                 try:
                     save_result = await self._db(save)
                     if isinstance(save_result, tuple):
                         self._stats_epoch = save_result[1]
                         continue
-                    locks_changed = save_result
+                    skipped = save_result
                 except sqlite3.Error:
                     for proxy, counts in batch.items():
                         self._pending_stats[proxy].update(counts)
@@ -378,7 +374,7 @@ class VertexProxyPool:
                     if self._stopping.is_set():
                         break
                 else:
-                    if locks_changed:
+                    if skipped:
                         await self.refresh()
         finally:
             self._stats_task = None
@@ -413,16 +409,16 @@ class VertexProxyPool:
                 state = db.execute("SELECT * FROM pool WHERE owner=? AND enabled=1", (self.owner,)).fetchone()
                 if state is None:
                     return None
-                count = db.execute("SELECT COUNT(*) FROM proxies WHERE status<>'blocked'").fetchone()[0]
+                count = db.execute("SELECT COUNT(*) FROM proxies").fetchone()[0]
                 if visited >= count:
                     db.execute("UPDATE pool SET owner='', lease_until=0, checking=NULL, retry_at=?, "
                                "last_error='所有候选代理检查失败，30 秒后重试' WHERE owner=?",
                                (time.time() + 30, self.owner))
                     return None
-                row = db.execute("SELECT * FROM proxies WHERE status<>'blocked' AND id>=? ORDER BY id LIMIT 1",
+                row = db.execute("SELECT * FROM proxies WHERE id>=? ORDER BY id LIMIT 1",
                                  (state["next_index"],)).fetchone()
                 if row is None:
-                    row = db.execute("SELECT * FROM proxies WHERE status<>'blocked' ORDER BY id LIMIT 1").fetchone()
+                    row = db.execute("SELECT * FROM proxies ORDER BY id LIMIT 1").fetchone()
                 db.execute("UPDATE pool SET checking=?, lease_until=? WHERE owner=?",
                            (row["id"], time.time() + 30, self.owner))
                 return dict(row)
@@ -451,20 +447,21 @@ class VertexProxyPool:
                 state = db.execute("SELECT * FROM pool WHERE owner=? AND enabled=1", (self.owner,)).fetchone()
                 if state is None:
                     return False
-                usable = ok and not db.execute("SELECT 1 FROM proxies WHERE id=? AND status='blocked'", (row["id"],)).fetchone()
-                db.execute("UPDATE proxies SET status=?, checked_at=?, latency_ms=?, error=? WHERE id=? AND status<>'blocked'",
+                db.execute("UPDATE proxies SET status=?, checked_at=?, latency_ms=?, error=? WHERE id=?",
                            ("healthy" if ok else "failed", time.time(), latency, error, row["id"]))
                 following = db.execute("SELECT id FROM proxies WHERE id>? ORDER BY id LIMIT 1", (row["id"],)).fetchone()
                 next_index = following[0] if following else 1
                 db.execute("UPDATE pool SET next_index=?, rounds=rounds+? WHERE owner=?",
                            (next_index, int(not following), self.owner))
-                if usable:
+                if ok:
+                    sample = db.execute("SELECT attempts, throttled+connection_errors FROM proxies WHERE id=?", (row["id"],)).fetchone()
                     db.execute("UPDATE pool SET current_url=?, current_index=?, next_at=?, retry_at=0, "
-                               "owner='', lease_until=0, checking=NULL, rotations=rotations+1, last_error='' WHERE owner=?",
-                               (row["url"], row["id"], time.time() + state["interval_seconds"], self.owner))
+                               "owner='', lease_until=0, checking=NULL, rotations=rotations+1, last_error='', "
+                               "sample_attempts=?, sample_failures=? WHERE owner=?",
+                               (row["url"], row["id"], time.time() + state["interval_seconds"], sample[0], sample[1], self.owner))
                 else:
                     db.execute("UPDATE pool SET last_error=? WHERE owner=?", (error, self.owner))
-                return usable
+                return ok
             selected = await self._db(finish)
             if selected:
                 return
