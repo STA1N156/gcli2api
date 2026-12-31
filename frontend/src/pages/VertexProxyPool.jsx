@@ -99,6 +99,8 @@ export default function VertexProxyPool() {
   const progress = data?.total && data.current_index ? Math.min(100, data.current_index / data.total * 100) : 0;
   const running = !!data?.enabled;
   const current = data?.current_stats;
+  const visitAttempts = Math.max(0, (current?.attempts || 0) - (data?.sample_attempts || 0));
+  const visitFailures = Math.max(0, (current?.throttled || 0) + (current?.connection_errors || 0) - (data?.sample_failures || 0));
 
   return <div className="proxy-pool-page">
     {error && <div role="alert" className="notice notice-error">{error}</div>}
@@ -146,10 +148,12 @@ export default function VertexProxyPool() {
       </div>
       <div className="proxy-pool-track"><span style={{ width: `${progress}%` }} /></div>
       <div className="proxy-pool-track-note"><span>1 → {data?.total || "末尾"} → 1 · 已遍历 {data?.rounds || 0} 轮</span><span>{data?.checking ? `正在检查 #${data.checking}` : `异常 ${data?.counts.failed || 0} 条 · 跳过 ${data?.counts.skipped || 0} 条`}</span></div>
-      {running && current && <div className="proxy-request-stats" aria-label="当前代理累计统计">
-        <div>当前代理请求数<strong>{current.attempts.toLocaleString()}</strong></div>
+      {running && current && <div className="proxy-request-stats" aria-label="当前代理本轮与累计统计">
+        <div>本轮请求数<strong>{visitAttempts.toLocaleString()}</strong></div>
+        <div title="本次切换到该代理后，429 与连接失败占上游尝试次数的比例，与跳过判断一致">本轮失败率<strong className={visitFailures ? "text-amber-400" : ""}>{rate(visitFailures, visitAttempts)}</strong></div>
+        <div>累计请求数<strong>{current.attempts.toLocaleString()}</strong></div>
+        <div title="429 与连接失败占累计上游尝试次数的比例">累计失败率<strong className={current.throttled + current.connection_errors ? "text-amber-400" : ""}>{rate(current.throttled + current.connection_errors, current.attempts)}</strong></div>
         <div>HTTP 成功率<strong>{rate(current.successes, current.attempts)}</strong></div>
-        <div title="429 与连接失败占上游尝试次数的比例">失败率<strong className={current.throttled + current.connection_errors ? "text-amber-400" : ""}>{rate(current.throttled + current.connection_errors, current.attempts)}</strong></div>
         <div title="最后使用此代理的请求中，最终成功的比例">最终成功率<strong>{rate(current.final_successes, current.final_requests)}</strong></div>
       </div>}
       {running && data?.last_error && <div className="proxy-pool-warning">{data.last_error}</div>}
@@ -188,17 +192,19 @@ export default function VertexProxyPool() {
           }}>定位当前 #{data.current_index}</button>}</div>
         {!data ? <div className="empty-state"><Loader2 className="animate-spin" size={22} />正在加载…</div> : !data.items.length ? <div className="empty-state">暂无代理</div> : <>
           <div className="proxy-pool-table-wrap"><table className="proxy-pool-table"><thead><tr>
-            <th>编号 / 地址</th><th>连接 / 探测</th><th>请求数</th><th>HTTP 成功率</th><th title="429 与连接失败占上游尝试次数的比例">失败率</th>
+            <th>编号 / 地址</th><th>连接 / 探测</th><th>累计请求数</th><th>HTTP 成功率</th><th title="429 与连接失败占累计上游尝试次数的比例">累计失败率</th>
             <th title="最后使用此代理的请求中，最终成功的比例">最终成功率</th>
           </tr></thead><tbody>
             {data.items.map(item => <tr key={item.id} id={running && item.id === data.current_index ? "proxy-current" : undefined} className={running && item.id === data.current_index ? "is-current" : ""}>
               <td><span className="proxy-pool-number">#{item.id}</span>{item.id === data.current_index && running && <span className="proxy-pool-active">当前</span>}<code>{item.address}</code></td>
               <td><span className={`proxy-pool-health ${item.status}`}>{data.checking === item.id ? "检查中" : names[item.status]}</span><small>{item.error || latency(item.latency_ms)}</small></td>
-              <td data-label="请求数">{item.stats?.attempts?.toLocaleString() ?? "—"}
+              <td data-label="累计请求数">{item.stats?.attempts?.toLocaleString() ?? "—"}
                 {item.stats?.connection_errors > 0 && <small>连接失败 {item.stats.connection_errors}</small>}
               </td>
               <td data-label="HTTP 成功率">{rate(item.stats?.successes, item.stats?.attempts)}</td>
-              <td data-label="失败率" className={item.stats?.throttled + item.stats?.connection_errors ? "text-amber-400" : ""}>{rate((item.stats?.throttled || 0) + (item.stats?.connection_errors || 0), item.stats?.attempts)}</td>
+              <td data-label="累计失败率" className={item.stats?.throttled + item.stats?.connection_errors ? "text-amber-400" : ""}>{rate((item.stats?.throttled || 0) + (item.stats?.connection_errors || 0), item.stats?.attempts)}
+                {running && item.id === data.current_index && <small>本轮 {rate(visitFailures, visitAttempts)}</small>}
+              </td>
               <td data-label="最终成功率">{rate(item.stats?.final_successes, item.stats?.final_requests)}</td>
             </tr>)}
           </tbody></table></div>

@@ -25,7 +25,7 @@ from config import (
     get_vertex_retries_per_key,
 )
 from log import log
-from src.api.empty_output import build_empty_model_output_response, has_visible_model_output_payload
+from src.api.empty_output import build_empty_model_output_response, has_visible_model_output_payload, is_empty_model_output_payload
 from src.api.empty_retry import has_current_input_tool_result, wrap_user_input_in_tool
 from src.api.utils import collect_streaming_response
 from src.converter.anti_truncation import (
@@ -399,7 +399,7 @@ async def _request(body: dict, streaming: bool, native: bool = False, *, collect
         return
 
     stream_reply = alias.startswith(STREAM_REPLY_PREFIX)
-    check_empty = streaming and stream_reply and await get_empty_output_error_enabled()
+    check_empty = await get_empty_output_error_enabled()
     method = "streamGenerateContent" if streaming else "generateContent"
     payload, unwrap_reply, caller_streams_tools = _payload(
         body["request"], stream_reply, model, default_level, await get_return_thoughts_to_frontend(),
@@ -471,7 +471,8 @@ async def _request(body: dict, streaming: bool, native: bool = False, *, collect
                     result = _error(status, message, headers)
                 elif not streaming:
                     await response.aread()
-                    result = JSONResponse(response.json())
+                    data = response.json()
+                    result = build_empty_model_output_response() if check_empty and is_empty_model_output_payload(data) else JSONResponse(data)
                     break
                 else:
                     processor = _ReplyParts(unwrap_reply, native and caller_streams_tools) if stream_reply else None
@@ -486,15 +487,14 @@ async def _request(body: dict, streaming: bool, native: bool = False, *, collect
                             break
                         if not raw:
                             continue
-                        if processor or not emitted:
-                            data = json.loads(raw)
-                            if not isinstance(data, dict):
-                                raise ValueError("Invalid Vertex Express stream event")
+                        data = json.loads(raw)
+                        if not isinstance(data, dict):
+                            raise ValueError("Invalid Vertex Express stream event")
+                        if "error" in data:
+                            emitted = True
+                            yield finish(_error(502, "Vertex Express returned a stream error"))
+                            return
                         if processor:
-                            if "error" in data:
-                                emitted = True
-                                yield finish(_error(502, "Vertex Express returned a stream error"))
-                                return
                             if isinstance(data.get("usageMetadata"), dict):
                                 usage_metadata.update(data["usageMetadata"])
                             if not has_output:
@@ -511,18 +511,24 @@ async def _request(body: dict, streaming: bool, native: bool = False, *, collect
                             if data is None:
                                 continue
                             raw = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+                        if not has_output and has_visible_model_output_payload(data):
+                            has_output = True
                         event = f"data: {raw}\n\n".encode()
                         if not emitted:
                             initial_events.append(event)
                             if not has_visible_model_output_payload(data, include_thought=not collecting):
                                 continue
-                            has_output = True
                             emitted = True
                             for buffered in initial_events:
                                 yield buffered
                             initial_events.clear()
                         else:
                             yield event
+                    if not has_output:
+                        log.warning(f"[VERTEX] {model} 流结束时没有返回可用内容")
+                        emitted = True
+                        yield finish(build_empty_model_output_response())
+                        return
                     if processor and processor.pending:
                         for buffered in initial_events:
                             emitted = True
@@ -538,11 +544,6 @@ async def _request(body: dict, streaming: bool, native: bool = False, *, collect
                                 final["usageMetadata"] = usage_metadata
                             emitted = True
                             yield f"data: {json.dumps(final)}\n\n".encode()
-                    elif not has_output:
-                        log.warning(f"[VERTEX] {model} 流结束时没有返回可用内容")
-                        emitted = True
-                        yield finish(build_empty_model_output_response())
-                        return
                     for buffered in initial_events:
                         emitted = True
                         yield buffered

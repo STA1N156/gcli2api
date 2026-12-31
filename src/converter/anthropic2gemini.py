@@ -210,7 +210,8 @@ def _anthropic_usage_from_metadata(usage_metadata: Any) -> Dict[str, int]:
     cached_tokens = _cached_content_token_count(usage_metadata)
     usage = {
         "input_tokens": max(prompt_tokens_total - cached_tokens, 0),
-        "output_tokens": int(usage_metadata.get("candidatesTokenCount", 0) or 0),
+        "output_tokens": int(usage_metadata.get("candidatesTokenCount", 0) or 0)
+        + int(usage_metadata.get("thoughtsTokenCount", 0) or 0),
     }
 
     if cached_tokens > 0:
@@ -956,6 +957,7 @@ async def gemini_stream_to_anthropic_stream(
     input_tokens = 0
     output_tokens = 0
     cached_input_tokens = 0
+    usage_metadata = {}
     finish_reason: Optional[str] = None
 
     def _sse_event(event: str, data: Dict[str, Any]) -> bytes:
@@ -1045,17 +1047,11 @@ async def gemini_stream_to_anthropic_stream(
             if "usageMetadata" in response:
                 usage = response["usageMetadata"]
                 if isinstance(usage, dict):
-                    if "promptTokenCount" in usage:
-                        prompt_tokens_total = int(usage.get("promptTokenCount", 0) or 0)
-                        input_tokens = max(prompt_tokens_total - cached_input_tokens, 0)
-                    if "candidatesTokenCount" in usage:
-                        output_tokens = int(usage.get("candidatesTokenCount", 0) or 0)
-                    if "cachedContentTokenCount" in usage:
-                        cached_input_tokens = int(usage.get("cachedContentTokenCount", 0) or 0)
-                        input_tokens = max(
-                            int(usage.get("promptTokenCount", 0) or 0) - cached_input_tokens,
-                            0,
-                        )
+                    usage_metadata.update(usage)
+                    converted_usage = _anthropic_usage_from_metadata(usage_metadata)
+                    input_tokens = converted_usage["input_tokens"]
+                    output_tokens = converted_usage["output_tokens"]
+                    cached_input_tokens = converted_usage.get("cache_read_input_tokens", 0)
 
             # 发送 message_start（仅一次）
             if not message_start_sent:

@@ -142,8 +142,10 @@ export async function respond(config) {
       pool.rotations++;
     }
     const stats = id => ({attempts:200, successes:198-id%60, throttled:id%60, connection_errors:2, final_requests:180, final_successes:178-id%40});
+    const current = stats(pool.current_index);
     const page = Number(params.page || 1);
-    return result({...pool,server_time,current_page:Math.ceil(pool.current_index/50),counts:{healthy:304,failed:16},current_stats:stats(pool.current_index),
+    return result({...pool,server_time,current_page:Math.ceil(pool.current_index/50),counts:{healthy:304,failed:16},current_stats:current,
+      sample_attempts:120,sample_failures:Math.floor((current.throttled+current.connection_errors)/2),
       items:Array.from({length: Math.min(50,pool.total-(page-1)*50)}, (_,i) => {
         const id = (page-1)*50+i+1;
         return {id,address:"http://node-"+id+".example:8080",latency_ms:89+id,status:id%20?"healthy":"failed",stats:stats(id)};

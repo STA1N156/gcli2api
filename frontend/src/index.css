@@ -219,6 +219,7 @@ tbody tr:hover { background:rgb(var(--primary) / .035) }
 .proxy-pool-interval { font-size:12px; color:var(--muted) }
 .proxy-pool-interval .input { width:86px; padding:7px 9px }
 .proxy-pool-metrics,.proxy-request-stats { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:15px; padding-top:18px; border-top:1px solid var(--rule); color:var(--muted); font-size:13px }
+.proxy-request-stats { grid-template-columns:repeat(3,minmax(0,1fr)) }
 .proxy-pool-metrics svg { display:inline; vertical-align:-4px; margin-right:8px }
 .proxy-pool-metrics strong,.proxy-request-stats strong { display:block; font-size:22px; margin-top:5px }
 .proxy-pool-metrics small { font-size:12px; color:var(--muted); font-weight:400 }

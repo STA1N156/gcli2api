@@ -38,14 +38,17 @@ def _convert_usage_metadata(usage_metadata: Dict[str, Any]) -> Optional[Dict[str
     prompt_tokens_total = int(usage_metadata.get("promptTokenCount", 0) or 0)
     cached_tokens = int(usage_metadata.get("cachedContentTokenCount", 0) or 0)
     prompt_tokens = max(prompt_tokens_total, cached_tokens)
-    completion_tokens = int(usage_metadata.get("candidatesTokenCount", 0) or 0)
+    reasoning_tokens = int(usage_metadata.get("thoughtsTokenCount", 0) or 0)
+    completion_tokens = int(usage_metadata.get("candidatesTokenCount", 0) or 0) + reasoning_tokens
     raw_total_tokens = int(
         usage_metadata.get(
             "totalTokenCount",
-            prompt_tokens_total + completion_tokens + int(usage_metadata.get("thoughtsTokenCount", 0) or 0),
+            prompt_tokens_total + completion_tokens,
         )
         or 0
     )
+    if not any((prompt_tokens, completion_tokens, raw_total_tokens)):
+        return None
 
     usage = {
         "prompt_tokens": prompt_tokens,
@@ -56,7 +59,6 @@ def _convert_usage_metadata(usage_metadata: Dict[str, Any]) -> Optional[Dict[str
     if cached_tokens > 0:
         usage["prompt_tokens_details"] = {"cached_tokens": cached_tokens}
 
-    reasoning_tokens = int(usage_metadata.get("thoughtsTokenCount", 0) or 0)
     if reasoning_tokens > 0:
         usage["completion_tokens_details"] = {"reasoning_tokens": reasoning_tokens}
 
@@ -1846,16 +1848,19 @@ def convert_gemini_to_openai_stream(
         "choices": choices,
     }
 
-    # Vertex can report its final usage in a separate frame.
+    # Forward available usage; final usage may arrive in a separate frame.
     if usage:
         has_finish_reason = any(choice.get("finish_reason") for choice in choices)
-        if has_finish_reason or (forward_usage_only and not choices):
+        if has_finish_reason or forward_usage_only:
             if forward_usage_only and model_state is not None:
                 if model_state.get("last_usage") != usage:
                     response_data["usage"] = usage
                     model_state["last_usage"] = usage
             else:
                 response_data["usage"] = usage
+
+    if not choices and "usage" not in response_data:
+        return None
 
     # 转换为 SSE 格式: "data: {json}\n\n"
     return f"data: {json.dumps(response_data)}\n\n"
