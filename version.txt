@@ -1,4 +1,4 @@
-full_hash=3065df3af3a5b0c7d870b790c70110df6f83e8b3
-short_hash=3065df3
-message=fix(vertex): skip failing proxies without permanent locks
-date=2026-12-27 07:16:42 +0800
+full_hash=02c0a4b57f1ed8045edf83e9f9409578af2e60ab
+short_hash=02c0a4b
+message=feat(vertex): remove selected proxies without resetting pool stats
+date=2026-12-31 17:31:37 +0800
