@@ -1,4 +1,4 @@
-full_hash=02c0a4b57f1ed8045edf83e9f9409578af2e60ab
-short_hash=02c0a4b
-message=feat(vertex): remove selected proxies without resetting pool stats
-date=2026-12-31 17:31:37 +0800
+full_hash=b65df931aad7e4e4c70690996f474654d4e67971
+short_hash=b65df93
+message=fix(vertex): preserve response usage and distinguish proxy failure windows
+date=2027-01-01 05:31:06 +0800
