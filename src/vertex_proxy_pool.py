@@ -228,6 +228,32 @@ class VertexProxyPool:
         await self._db(lambda db: db.execute("UPDATE pool SET next_at=0, retry_at=0 WHERE enabled=1"))
         await self.refresh()
 
+    async def delete_proxies(self, ids):
+        ids = set(ids)
+
+        def delete(db):
+            db.execute("BEGIN IMMEDIATE")
+            state = db.execute("SELECT current_index, checking FROM pool WHERE id=1").fetchone()
+            deleted = 0
+            values = sorted(ids)
+            for offset in range(0, len(values), 500):
+                batch = values[offset:offset + 500]
+                deleted += db.execute("DELETE FROM proxies WHERE id IN (" + ",".join("?" for _ in batch) + ")", batch).rowcount
+            if not db.execute("SELECT 1 FROM proxies LIMIT 1").fetchone():
+                db.execute("UPDATE pool SET enabled=0, current_url='', current_index=NULL, next_index=1, "
+                           "next_at=0, retry_at=0, owner='', lease_until=0, checking=NULL")
+            elif state["current_index"] in ids:
+                # Keep in-flight requests alive while the next proxy is checked.
+                db.execute("UPDATE pool SET current_index=NULL, next_at=0, retry_at=0, "
+                           "owner='', lease_until=0, checking=NULL")
+            elif state["checking"] in ids:
+                db.execute("UPDATE pool SET owner='', lease_until=0, checking=NULL")
+            return deleted
+
+        deleted = await self._db(delete)
+        await self.refresh()
+        return deleted
+
     async def reset_stats(self):
         def reset(db):
             db.execute("BEGIN IMMEDIATE")

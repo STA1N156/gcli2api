@@ -1,5 +1,7 @@
 """Credential-safe management endpoints for the shared Vertex proxy pool."""
 
+from typing import Annotated
+
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, SecretStr
 
@@ -19,6 +21,10 @@ class SettingsInput(BaseModel):
     interval_seconds: int | None = Field(default=None, ge=10, le=86400)
     block_after_requests: int | None = Field(default=None, ge=1, le=1000000, strict=True)
     block_failure_percent: float | None = Field(default=None, ge=0, le=100, allow_inf_nan=False)
+
+
+class DeleteInput(BaseModel):
+    ids: list[Annotated[int, Field(strict=True, ge=1)]] = Field(min_length=1, max_length=10000)
 
 
 @router.get("")
@@ -51,6 +57,11 @@ async def settings(body: SettingsInput):
 async def rotate():
     await vertex_proxy_pool.rotate()
     return await vertex_proxy_pool.status()
+
+
+@router.post("/delete")
+async def delete_proxies(body: DeleteInput):
+    return {"deleted": await vertex_proxy_pool.delete_proxies(body.ids)}
 
 
 @router.post("/reset-stats")

@@ -109,6 +109,43 @@ class ProxyPoolTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(row["stats"]["attempts"], 150)
         self.assertEqual(row["stats"]["throttled"], 140)
 
+    async def test_delete_selected_preserves_stats_order_and_rotation(self):
+        self.pool._probe = AsyncMock(return_value=(True, 10, ""))
+        self.assertTrue(await self.pool._claim())
+        await self.pool._rotate()
+        await self.pool._db(lambda db: db.execute("UPDATE proxies SET attempts=9, successes=7 WHERE id=1"))
+        before = await self.pool.status()
+        self.assertEqual(await self.pool.delete_proxies([2, 2, 999]), 1)
+        after = await self.pool.status()
+        self.assertEqual([row["id"] for row in after["items"]], [1, 3])
+        self.assertEqual(after["items"][0]["stats"], before["items"][0]["stats"])
+        for field in ("current_index", "next_index", "next_at", "interval_seconds"):
+            self.assertEqual(after[field], before[field])
+
+    async def test_delete_current_revokes_probe_and_moves_to_next(self):
+        self.pool._probe = AsyncMock(return_value=(True, 10, ""))
+        self.assertTrue(await self.pool._claim())
+        await self.pool._rotate()
+        await self.pool.rotate()
+        self.assertTrue(await self.pool._claim())
+        old_url = self.pool.state["current_url"]
+        self.assertEqual(await self.pool.delete_proxies([1]), 1)
+        self.assertEqual(self.pool.state["current_url"], old_url)
+        self.assertIsNone(self.pool.state["current_index"])
+        self.pool._probe.reset_mock()
+        await self.pool._rotate()
+        self.pool._probe.assert_not_awaited()
+        self.assertTrue(await self.pool._claim())
+        await self.pool._rotate()
+        self.assertEqual((await self.pool.status())["current_index"], 2)
+
+    async def test_delete_all_disables_empty_pool(self):
+        self.assertEqual(await self.pool.delete_proxies([1, 2, 3]), 3)
+        state = await self.pool.status()
+        self.assertEqual(state["total"], 0)
+        self.assertFalse(state["enabled"])
+        self.assertIsNone(state["current_index"])
+
     async def test_skip_uses_current_visit_and_combines_connection_failures(self):
         await self.pool._db(lambda db: db.execute(
             "UPDATE proxies SET attempts=1000, throttled=900 WHERE id=1"))
