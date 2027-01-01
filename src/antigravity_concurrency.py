@@ -1,12 +1,14 @@
-"""FIFO account limits shared by the Hypercorn workers of one instance."""
+"""Account limits and Vertex key rotation shared by one instance's workers."""
 
 import asyncio
 import json
 import os
 import secrets
+from collections import OrderedDict, defaultdict
 from concurrent.futures import Future
 from contextlib import asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass, field
+from functools import lru_cache
 from threading import Thread
 
 from config import get_config_value
@@ -22,6 +24,32 @@ _CATALOG_SLOTS = 64
 
 class CoordinatorUnavailable(Exception):
     pass
+
+
+class _VertexRotation:
+    """Round-robin within the least-used eligible keys, including pinned retries."""
+
+    def __init__(self, size):
+        self.counts = [0] * size
+        self.levels = defaultdict(OrderedDict)
+        self.levels[0] = OrderedDict.fromkeys(range(size))
+
+    def take(self, used, pinned=None):
+        index = pinned
+        if index is None:
+            excluded = set(used) if used else ()
+            index = next(
+                i for level in sorted(self.levels)
+                for i in self.levels[level] if i not in excluded
+            )
+        count = self.counts[index]
+        group = self.levels[count]
+        del group[index]
+        if not group:
+            del self.levels[count]
+        self.counts[index] += 1
+        self.levels[count + 1][index] = None
+        return index
 
 
 @dataclass(eq=False, slots=True)
@@ -52,6 +80,8 @@ class AccountQueue:
         self.waiting = {}
         self.sequence = 0
         self._settings_lock = asyncio.Lock()
+        # An in-flight request may still use the previous pool size after a reload.
+        self.vertex_rotation = lru_cache(maxsize=8)(_VertexRotation)
 
     def reserve(self, accounts, wait=True, preferred=None, model=""):
         if isinstance(accounts, _Catalog):
@@ -175,7 +205,11 @@ async def _serve_worker(reader, writer, queue, token):
         writer.write(b"ok\n")
         while line := await reader.readline():
             command, request_id, *args = json.loads(line)
-            if command == "acquire":
+            if command == "vertex":
+                size, used, pinned = args
+                index = queue.vertex_rotation(size).take(used, pinned)
+                _send(writer, (request_id, True, index))
+            elif command == "acquire":
                 accounts, wait, preferred, model = args
                 if isinstance(accounts, int):
                     accounts = catalogs[accounts]
@@ -338,6 +372,11 @@ class AntigravityConcurrency:
 
     async def snapshot(self):
         return await self._query("snapshot") if self.remote else self.queue.snapshot()
+
+    async def take_vertex_key(self, size, used, pinned=None):
+        if self.remote:
+            return await self._query("vertex", size, used, pinned)
+        return self.queue.vertex_rotation(size).take(used, pinned)
 
     async def configure(self, limit):
         if self.remote:

@@ -55,6 +55,9 @@ Go 不在 PATH 时，可设置 `AGY_GO` 为 `go` 可执行文件的路径。首�
 也可在导入 JSON 中填写 `proxy_url`。留空沿用全局代理，`direct` 表示直接连接。
 代理覆盖生成、令牌刷新、用户信息、项目初始化、模型列表和额度查询。
 
+Vertex 各模型共用 Key 轮询进度。通过 Docker 或 `WORKERS=N python web.py` 启动时，同一实例的所有 Worker 优先选取分配次数最少的 Key，次数相同依次轮换。
+换 Key 重试会跳过本次请求已用过的 Key。面板设置的单 Key 重试也计入分配次数。计数保存在内存中，服务重启后重新开始。
+
 Vertex 工作空间的「代理池」支持导入 `host:port:username:password` 清单或 HTTP / SOCKS5 URL。
 启用后所有 Vertex Key 共用代理池，优先于 Key 专属代理及全局代理；关闭后恢复原来的代理规则。
 按导入顺序轮换，间隔可在面板设置（默认 180 秒），提前 15 秒检查下一条，异常则跳过，遍历末尾后回到第一条。

@@ -8,6 +8,7 @@ Centralizes all configuration to avoid duplication across modules.
 
 import os
 import time
+from functools import lru_cache
 from typing import Any, Optional
 
 # 全局配置缓存
@@ -61,6 +62,7 @@ async def init_config():
         from src.storage_adapter import get_storage_adapter
         storage_adapter = await get_storage_adapter()
         _config_cache = await storage_adapter.get_all_config()
+        _entries.cache_clear()
         _config_initialized = True
         _config_loaded_at = time.monotonic()
     except Exception:
@@ -84,6 +86,7 @@ async def reload_config():
 
         # 重新加载配置缓存
         _config_cache = await storage_adapter.get_all_config()
+        _entries.cache_clear()
         _config_initialized = True
     except Exception:
         pass
@@ -107,9 +110,15 @@ async def _refresh_config_if_needed():
         await reload_config()
 
 
-async def get_config_entries(prefix: str) -> dict[str, Any]:
-    await _refresh_config_if_needed()
+@lru_cache(maxsize=8)
+def _entries(prefix: str) -> dict[str, Any]:
     return {key.removeprefix(prefix): value for key, value in _config_cache.items() if key.startswith(prefix)}
+
+
+async def get_config_entries(prefix: str) -> dict[str, Any]:
+    """Return a shared, read-only snapshot until the next config reload."""
+    await _refresh_config_if_needed()
+    return _entries(prefix)
 
 
 async def get_config_value(key: str, default: Any = None, env_var: Optional[str] = None) -> Any:

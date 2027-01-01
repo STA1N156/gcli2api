@@ -44,6 +44,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY . .
 COPY --from=frontend /dist ./dist
 COPY --from=native /agy-http ./native/bin/agy-http
+# A cached Go build may predate the source files in the runtime image.
+ENV AGY_HTTP_BRIDGE=/app/native/bin/agy-http
 
 # Expose port
 EXPOSE 7861

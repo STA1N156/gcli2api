@@ -6,8 +6,7 @@ import re
 import time
 from contextlib import aclosing
 from email.utils import parsedate_to_datetime
-from itertools import count
-from random import randrange, uniform
+from random import uniform
 
 import httpx
 from fastapi.responses import JSONResponse
@@ -24,6 +23,7 @@ from config import (
     get_vertex_retries_per_key,
 )
 from log import log
+from src.antigravity_concurrency import CoordinatorUnavailable, antigravity_concurrency
 from src.api.empty_output import build_empty_model_output_response, has_visible_model_output_payload, is_empty_model_output_payload
 from src.api.empty_retry import has_current_input_tool_result, wrap_user_input_in_tool
 from src.api.utils import collect_streaming_response
@@ -60,7 +60,8 @@ GLOBAL_ENDPOINT = (
     "https://aiplatform.googleapis.com/v1beta1/projects/{project_id}/locations/global"
     "/publishers/google/models"
 )
-_key_cursor = count(randrange(1 << 31))
+_key_snapshot = None
+_key_catalog = ({}, ())
 _THINKING_SUFFIXES = {"none", "minimal", "low", "medium", "high", "max", "xhigh"}
 _REQUEST_FIELDS = {
     "contents", "systemInstruction", "generationConfig", "safetySettings",
@@ -90,15 +91,27 @@ def base_model(model: str) -> str:
     return _model_and_level(model)[0]
 
 
+async def _get_catalog():
+    global _key_snapshot, _key_catalog
+    entries = await get_config_entries(KEY_PREFIX)
+    if entries is not _key_snapshot:
+        keys = {
+            key_id: {"key": value, "project_id": ""} if isinstance(value, str) else value
+            for key_id, value in entries.items()
+        }
+        # All workers must map the same index to the same key regardless of DB order.
+        ids = tuple(sorted(k for k, entry in keys.items() if entry.get("project_id")))
+        _key_catalog = keys, ids
+        _key_snapshot = entries
+    return _key_catalog
+
+
 async def get_keys() -> dict[str, dict[str, str]]:
-    return {
-        key_id: {"key": value, "project_id": ""} if isinstance(value, str) else value
-        for key_id, value in (await get_config_entries(KEY_PREFIX)).items()
-    }
+    return (await _get_catalog())[0]
 
 
 async def model_ids() -> list[str]:
-    if not any(entry.get("project_id") for entry in (await get_keys()).values()):
+    if not (await _get_catalog())[1]:
         return []
     return [prefix + model for model in MODELS for prefix in (PREFIX, STREAM_REPLY_PREFIX)]
 
@@ -280,8 +293,7 @@ async def _request(body: dict, streaming: bool, native: bool = False, *, collect
         vertex_proxy_pool.record_usage(model, status, attempts, throttled, quota, exhausted)
         return result
 
-    keys = await get_keys()
-    key_ids = [key_id for key_id, entry in keys.items() if entry.get("project_id")]
+    keys, key_ids = await _get_catalog()
     if not key_ids:
         yield finish(_error(503, "No Vertex API keys with a Project ID configured for the global endpoint"))
         return
@@ -293,22 +305,28 @@ async def _request(body: dict, streaming: bool, native: bool = False, *, collect
         body["request"], stream_reply, model, default_level, await get_return_thoughts_to_frontend(),
     )
     await _apply_safety_settings(payload)
-    start = next(_key_cursor) % len(key_ids)
     max_attempts = await get_vertex_max_retry_credentials()
     count_keys = min(len(key_ids), max_attempts)
-    attempt_keys = [key_ids[(start + i) % len(key_ids)] for i in range(count_keys)]
-    del key_ids
     retries_per_key = await get_vertex_retries_per_key()
-    retry_interval = await get_credential_retry_interval() if len(attempt_keys) > 1 or retries_per_key else 0
-    remaining_keys = iter(attempt_keys)
-    key_id = next(remaining_keys)
+    retry_interval = await get_credential_retry_interval() if count_keys > 1 or retries_per_key else 0
+    used = []
     retries = 0
     consecutive_429 = 0
     backoff_step = await get_vertex_429_backoff_step()
     gentle_retry = await get_config_value("vertex_429_gentle_retry", False) is True
     global_proxy = await get_proxy_config()
     timeout = httpx.Timeout(GENERATION_TIMEOUT_SECONDS, connect=10, pool=10)
-    while key_id is not None:
+    while True:
+        try:
+            index = await antigravity_concurrency.take_vertex_key(
+                len(key_ids), used, used[-1] if retries else None,
+            )
+        except CoordinatorUnavailable:
+            yield finish(_error(503, "Vertex key scheduler unavailable"))
+            return
+        if not retries:
+            used.append(index)
+        key_id = key_ids[index]
         entry = keys[key_id]
         key = entry["key"]
         endpoint = GLOBAL_ENDPOINT.format(project_id=entry["project_id"])
@@ -452,11 +470,10 @@ async def _request(body: dict, streaming: bool, native: bool = False, *, collect
             break
         if status == 429 and retries < retries_per_key:
             retries += 1
-        else:
-            key_id = next(remaining_keys, None)
-            retries = 0
-        if key_id is None:
+        elif len(used) >= count_keys:
             break
+        else:
+            retries = 0
         delay = retry_interval
         if status == 429:
             delay += consecutive_429 * backoff_step

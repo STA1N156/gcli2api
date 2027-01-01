@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, call, patch
 import httpx
 
 from src.api import vertex
+from src.antigravity_concurrency import AccountQueue, AntigravityConcurrency, shared_coordinator
 from src.vertex_proxy_pool import VertexProxyPool, parse_proxies
 
 
@@ -247,8 +248,8 @@ class ProxyPoolTests(unittest.IsolatedAsyncioTestCase):
             self.pool._clients[proxy] = [httpx.AsyncClient(transport=httpx.MockTransport(upstream)), 0]
             body = {"model": prefix + "gemini-4-argon", "request": {"contents": []}}
             with patch.multiple(
-                vertex, vertex_proxy_pool=self.pool, _key_cursor=iter(range(10)),
-                get_keys=AsyncMock(return_value={i: {"key": str(i), "project_id": "test"} for i in range(2)}),
+                vertex, vertex_proxy_pool=self.pool,
+                get_config_entries=AsyncMock(return_value={i: {"key": str(i), "project_id": "test"} for i in range(2)}),
                 get_vertex_max_retry_credentials=AsyncMock(return_value=2),
                 get_vertex_retries_per_key=AsyncMock(return_value=0),
                 get_credential_retry_interval=AsyncMock(return_value=0),
@@ -384,12 +385,13 @@ class ProxyPoolTests(unittest.IsolatedAsyncioTestCase):
         body = {"model": "vertex/gemini-4-argon", "request": {"contents": []}}
         with patch.multiple(
             vertex, vertex_proxy_pool=self.pool,
-            get_keys=AsyncMock(return_value={i: {"key": str(i), "project_id": "test"} for i in range(6)}),
+            get_config_entries=AsyncMock(return_value={i: {"key": str(i), "project_id": "test"} for i in range(6)}),
             get_vertex_max_retry_credentials=AsyncMock(return_value=5),
             get_vertex_retries_per_key=AsyncMock(return_value=0),
             get_credential_retry_interval=AsyncMock(return_value=.5),
             get_vertex_429_backoff_step=AsyncMock(return_value=.5),
             get_config_value=AsyncMock(return_value=False),
+            get_empty_output_error_enabled=AsyncMock(return_value=True),
             get_return_thoughts_to_frontend=AsyncMock(return_value=False),
             get_proxy_config=AsyncMock(return_value=None), get_safety_filters=AsyncMock(return_value={}),
         ), patch("src.api.vertex.asyncio.sleep", new_callable=AsyncMock) as sleep:
@@ -403,6 +405,9 @@ class ProxyPoolTests(unittest.IsolatedAsyncioTestCase):
                 result = await vertex.non_stream_request(body)
         self.assertEqual(result.status_code, 429)
         self.assertEqual(len(calls), 8)
+        ids = [r.headers["x-goog-api-key"] for r in calls]
+        self.assertEqual(len(set(ids[:6])), 6)
+        self.assertEqual(ids[6:], ids[:2])
         self.assertEqual(sleep.await_args_list, [call(1.25), call(3.75)])
         await self.pool.stop()
         self.assertEqual((await self.pool.status())["items"][0]["stats"]["throttled"], 8)
@@ -423,6 +428,22 @@ class ProxyPoolTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.pool.usage(15))["outcomes"], [
             {"model": "model", "seen": 2, "ok": 1, "limited": 1, "mixed": 1, "denied": 1},
         ])
+
+
+class VertexRotationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_shared_progress_with_pinned_retries_and_exclusions(self):
+        a, b = AntigravityConcurrency(), AntigravityConcurrency()
+        with patch.object(AccountQueue, "load", AsyncMock()), shared_coordinator():
+            await asyncio.gather(a.start(), b.start())
+            try:
+                first = await a.take_vertex_key(3, [])
+                self.assertEqual(await a.take_vertex_key(3, [first], first), first)
+                picks = [await w.take_vertex_key(3, []) for w in (b, a, b, a)]
+                self.assertEqual(picks, [1, 2, 1, 2])
+                self.assertEqual(await b.take_vertex_key(3, [first]), 1)
+                self.assertEqual(await a.take_vertex_key(3, []), first)
+            finally:
+                await asyncio.gather(a.stop(), b.stop())
 
 
 if __name__ == "__main__":

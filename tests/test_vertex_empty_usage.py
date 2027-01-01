@@ -27,7 +27,7 @@ class VertexEmptyUsageTests(unittest.IsolatedAsyncioTestCase):
                                record_result=lambda *args: None, record_usage=lambda *args: None)
         with patch.multiple(vertex,
                             vertex_proxy_pool=pool,
-                            get_keys=AsyncMock(return_value={"test": {"key": "test", "project_id": "test"}}),
+                            get_config_entries=AsyncMock(return_value={"test": {"key": "test", "project_id": "test"}}),
                             get_vertex_max_retry_credentials=AsyncMock(return_value=1),
                             get_vertex_retries_per_key=AsyncMock(return_value=0),
                             get_vertex_429_backoff_step=AsyncMock(return_value=0),
