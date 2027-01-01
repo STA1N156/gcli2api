@@ -1,4 +1,4 @@
-full_hash=b65df931aad7e4e4c70690996f474654d4e67971
-short_hash=b65df93
-message=fix(vertex): preserve response usage and distinguish proxy failure windows
-date=2027-01-01 05:31:06 +0800
+full_hash=f528149873523e556771ae553967d6f7b71175f3
+short_hash=f528149
+message=feat: refresh dashboard, align AGY CLI 1.6.7 and improve Vertex streaming
+date=2027-01-01 13:16:05 +0800
