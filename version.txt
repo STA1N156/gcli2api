@@ -1,4 +1,4 @@
-full_hash=f528149873523e556771ae553967d6f7b71175f3
-short_hash=f528149
-message=feat: refresh dashboard, align AGY CLI 1.6.7 and improve Vertex streaming
-date=2027-01-01 13:16:05 +0800
+full_hash=2a7de84f5f3a279588b3205c54d467e080ea4ab6
+short_hash=2a7de84
+message=perf(vertex): balance key selections across workers and use the bundled AGY bridge in Docker
+date=2027-01-01 21:15:18 +0800
