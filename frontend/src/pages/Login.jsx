@@ -1,4 +1,4 @@
-import { Eye, EyeOff } from "lucide-react";
+import { ArrowRight, Eye, EyeOff } from "lucide-react";
 import { useState } from "react";
 import api from "../api";
 
@@ -26,10 +26,18 @@ export default function Login({ onSuccess }) {
 
   return (
     <div className="login-shell">
+      <div className="login-identity">
+        <div className="brand"><img src="./assets/favicon.svg" alt=""/>GCLI2API</div>
+        <svg viewBox="0 0 560 400" fill="none" strokeWidth="1.35" aria-hidden="true">
+          {Array.from({length:26},(_,i) => <g key={i} transform={`translate(${i*3.6} ${-i*2})`}>
+            <path stroke="#438aee" d="M20 346 173 80h53L73 346Z" fill="#101722"/>
+            <path stroke="#70d4ff" d="m110 346 135-235 27 47-108 188z" fill="#101722"/>
+            <path stroke="#c4eaff" d="m201 346 90-157 90 157z" fill="#101722"/>
+          </g>)}
+        </svg>
+      </div>
       <div className="login-card">
-        <div className="card">
-          <div className="brand"><img src="./assets/favicon.svg" width="32" height="32" alt=""/>GCLI2API</div>
-          <h1 className="text-xl font-semibold mb-6">登录控制台</h1>
+          <h1>登录控制台</h1>
           {error && (
             <div role="alert" className="notice notice-error mb-4">
               {error}
@@ -38,16 +46,17 @@ export default function Login({ onSuccess }) {
 
           <form onSubmit={handleSubmit} className="space-y-4">
             <div>
-              <label className="block text-sm font-medium text-gray-300 mb-2">
-                密码
+              <label htmlFor="panel-password" className="config-label">
+                面板密码
               </label>
               <div className="relative">
                 <input
+                  id="panel-password"
                   type={showPassword ? "text" : "password"}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   className="input !pr-12"
-                  placeholder="请输入控制面板密码"
+                  placeholder="输入密码"
                   autoComplete="current-password"
                   aria-label="控制面板密码"
                   required
@@ -71,11 +80,10 @@ export default function Login({ onSuccess }) {
               {loading ? (
                 <span className="animate-spin rounded-full h-5 w-5 border-b-2 border-white"></span>
               ) : (
-                "登录"
+                <>登录 <ArrowRight size={16}/></>
               )}
             </button>
           </form>
-        </div>
       </div>
     </div>
   );

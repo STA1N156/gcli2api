@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 from src.api.antigravity import wrap_cli_request, build_antigravity_headers
-from src.antigravity_identity import order_request
+from src.antigravity_identity import order_request, update_model_enums
 from src.converter.antigravity_fix import normalize_antigravity_request
 
 class AntigravityIdentityTests(unittest.IsolatedAsyncioTestCase):
@@ -88,7 +88,7 @@ class AntigravityIdentityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(image["request"]["generationConfig"]["candidateCount"],1)
 
     async def test_thinking_suffix_and_explicit_level(self):
-        for suffix in ("low", "medium"):
+        for suffix in ("low", "medium", "high"):
             with self.subTest(suffix=suffix):
                 body = await self.normalized({"model": f"gemini-3.8-flash-{suffix}", "contents": [{"role": "user", "parts": [{"text": "Hi"}]}]})
                 self.assertEqual(body["request"]["generationConfig"]["thinkingConfig"]["thinkingLevel"], suffix.upper())
@@ -98,8 +98,27 @@ class AntigravityIdentityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(body["model"], "gemini-3.5-flash-lite")
         self.assertEqual(body["request"]["generationConfig"]["thinkingConfig"]["thinkingLevel"], "LOW")
 
+    @patch.dict("src.antigravity_identity._model_defaults", clear=True)
+    async def test_cli_catalog_defaults_and_explicit_overrides(self):
+        model = "gemini-4-hydrogen-xhigh"
+        update_model_enums({model: {"maxOutputTokens": 262144, "thinkingLevel": 100}})
+        body = await self.normalized({"model": model})
+        config = body["request"]["generationConfig"]
+        self.assertEqual(config["maxOutputTokens"], 262144)
+        self.assertEqual(config["thinkingConfig"]["thinkingLevel"], 100)
+        self.assertEqual((await self.normalized({"model": model, "generationConfig": config}))["model"], model)
+
+        model = "claude-sonnet-5-5-medium"
+        update_model_enums({model: {"maxOutputTokens": 128000, "thinkingLevel": 2}})
+        body = await self.normalized({"model": model})
+        self.assertEqual(body["request"]["generationConfig"]["maxOutputTokens"], 128000)
+        body = await self.normalized({"model": model, "generationConfig": {
+            "maxOutputTokens": 4096, "thinkingConfig": {"thinkingLevel": "low"}}})
+        config = body["request"]["generationConfig"]
+        self.assertEqual(config["maxOutputTokens"], 4096)
+        self.assertEqual(config["thinkingConfig"]["thinkingLevel"], "LOW")
+
     async def test_second_turn_uses_message_step_and_preserves_execution_id(self):
-        from src.antigravity_identity import update_model_enums
         update_model_enums({"gemini-3.8-flash-medium": {"model": "MODEL_PLACEHOLDER_M319"}})
         body = await self.normalized({"model": "gemini-3.8-flash-medium", "labels": {"last_execution_id": "previous-execution"},
             "contents": [{"role": "user", "parts": [{"text": "Hi"}]}, {"role": "model", "parts": [{"text": "Hello"}]},
@@ -112,4 +131,7 @@ class AntigravityIdentityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(labels["last_execution_id"], "previous-execution")
 
     def test_cli_header(self):
-        self.assertEqual(build_antigravity_headers("token")["User-Agent"],"antigravity/cli/1.6.0 (aidev_client; os_type=windows; arch=amd64; cl=1046865824; auth_method=consumer; datacollection_opt_in=false; host_path=unknown/unknown)")
+        self.assertEqual(build_antigravity_headers("token")["User-Agent"], (
+            "antigravity/cli/1.6.7 (aidev_client; os_type=windows; arch=amd64; "
+            "cl=1055525670; auth_method=consumer; datacollection_opt_in=false; host_path=unknown/unknown)"
+        ))

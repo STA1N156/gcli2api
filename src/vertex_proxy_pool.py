@@ -35,21 +35,30 @@ def _request_stats(row):
     return {field: row[field] for field in _STATS_FIELDS}
 
 
+def _counted_as_success(status):
+    return 200 <= status < 300 or status == 400
+
+
 def _skip_failing_proxy(db):
     current = db.execute(
         "SELECT p.current_url, p.block_after_requests, p.block_failure_percent, "
         "v.attempts-p.sample_attempts AS attempts, "
-        "v.throttled+v.connection_errors-p.sample_failures AS failures "
+        "v.throttled+v.connection_errors-p.sample_failures AS failures, "
+        "v.connection_errors-p.sample_connection_errors AS connection_errors "
         "FROM pool p JOIN proxies v ON v.url=p.current_url "
         "WHERE p.enabled=1 AND v.status='healthy'"
     ).fetchone()
-    if (current is None or current["attempts"] < current["block_after_requests"]
-            or current["failures"] * 100 <= current["attempts"] * current["block_failure_percent"]):
+    if current is None:
         return False
-    db.execute("UPDATE proxies SET status='skipped', error='本轮失败率超过阈值，已跳过' WHERE url=?",
-               (current["current_url"],))
+    connection_limit = current["connection_errors"] > 5
+    rate_limit = (current["attempts"] >= current["block_after_requests"]
+                  and current["failures"] * 100 > current["attempts"] * current["block_failure_percent"])
+    if not connection_limit and not rate_limit:
+        return False
+    reason = "本轮连接失败超过 5 次，已跳过" if connection_limit else "本轮失败率超过阈值，已跳过"
+    db.execute("UPDATE proxies SET status='skipped', error=? WHERE url=?", (reason, current["current_url"]))
     # Keep the old connection alive until the checked replacement is ready.
-    db.execute("UPDATE pool SET next_at=0, retry_at=0, last_error='当前代理失败率较高，正在切换'")
+    db.execute("UPDATE pool SET next_at=0, retry_at=0, last_error=?", (reason.replace("已跳过", "正在切换"),))
     return True
 
 
@@ -157,12 +166,14 @@ class VertexProxyPool:
             for field in _STATS_FIELDS:
                 if field not in existing:
                     db.execute(f"ALTER TABLE proxies ADD COLUMN {field} INTEGER NOT NULL DEFAULT 0")
-            for field in ("sample_attempts", "sample_failures"):
+            for field in ("sample_attempts", "sample_failures", "sample_connection_errors"):
                 if field not in pool_columns:
                     db.execute(f"ALTER TABLE pool ADD COLUMN {field} INTEGER NOT NULL DEFAULT 0")
             if "sample_attempts" not in pool_columns:
                 db.execute("UPDATE pool SET sample_attempts=COALESCE((SELECT attempts FROM proxies WHERE url=current_url),0), "
                            "sample_failures=COALESCE((SELECT throttled+connection_errors FROM proxies WHERE url=current_url),0)")
+            if "sample_connection_errors" not in pool_columns:
+                db.execute("UPDATE pool SET sample_connection_errors=COALESCE((SELECT connection_errors FROM proxies WHERE url=current_url),0)")
             released = db.execute("UPDATE proxies SET status='pending', checked_at=0, latency_ms=NULL, error='' WHERE status='blocked'").rowcount
             if released:
                 db.execute("UPDATE pool SET retry_at=0, next_at=CASE WHEN current_url='' THEN 0 ELSE next_at END")
@@ -187,7 +198,7 @@ class VertexProxyPool:
                 db.execute("DELETE FROM proxies")
                 # Keep the old working proxy until its checked replacement is ready.
                 db.execute("UPDATE pool SET current_index=NULL, next_index=1, rounds=0, "
-                           "next_at=0, retry_at=0, owner='', lease_until=0, checking=NULL, sample_attempts=0, sample_failures=0")
+                           "next_at=0, retry_at=0, owner='', lease_until=0, checking=NULL, sample_attempts=0, sample_failures=0, sample_connection_errors=0")
             existing = {row[0] for row in db.execute("SELECT url FROM proxies")}
             new = [url for url in urls if url not in existing]
             if len(existing) + len(new) > 10000:
@@ -260,7 +271,7 @@ class VertexProxyPool:
             db.execute("UPDATE proxies SET attempts=0, successes=0, throttled=0, connection_errors=0, final_requests=0, final_successes=0")
             db.execute("DELETE FROM vertex_usage")
             db.execute("DELETE FROM vertex_outcomes")
-            db.execute("UPDATE pool SET stats_epoch=stats_epoch+1, sample_attempts=0, sample_failures=0")
+            db.execute("UPDATE pool SET stats_epoch=stats_epoch+1, sample_attempts=0, sample_failures=0, sample_connection_errors=0")
         await self._db(reset)
         self._pending_stats.clear()
         self._pending_usage.clear()
@@ -283,7 +294,9 @@ class VertexProxyPool:
                 items.append(item)
             current = db.execute(f"SELECT {_STATS_SELECT} FROM proxies WHERE id=?", (state["current_index"],)).fetchone()
             state["current_stats"] = _request_stats(current) if current else None
-            state["current_page"] = db.execute("SELECT COUNT(*) FROM proxies WHERE id<?", (state["current_index"],)).fetchone()[0] // 50 + 1
+            preceding = db.execute("SELECT COUNT(*) FROM proxies WHERE id<?", (state["current_index"],)).fetchone()[0]
+            state["current_position"] = preceding + 1 if current else None
+            state["current_page"] = preceding // 50 + 1
             state.pop("current_url")
             state.pop("owner")
             state.pop("lease_until")
@@ -297,7 +310,7 @@ class VertexProxyPool:
         if status is None:
             stats["connection_errors"] += 1
         else:
-            stats["successes"] += 200 <= status < 300
+            stats["successes"] += _counted_as_success(status)
             stats["throttled"] += status == 429
         self._schedule_flush()
 
@@ -306,14 +319,14 @@ class VertexProxyPool:
             return
         stats = self._pending_stats[proxy]
         stats["final_requests"] += 1
-        stats["final_successes"] += 200 <= status < 300
+        stats["final_successes"] += _counted_as_success(status)
         self._schedule_flush()
 
     def record_usage(self, model, status, attempts, throttled, quota, exhausted):
         # One terminal outcome per generation. Never retain payloads or key identifiers.
         if self.path is None:
             return
-        success = 200 <= status < 300
+        success = _counted_as_success(status)
         counts = self._pending_usage[(int(time.time()) // 60, model)]
         counts.update(requests=1, succeeded=success, final_429=status == 429, attempts=attempts,
                       throttled=throttled, quota=quota, exhausted=exhausted, recovered=success and throttled > 0)
@@ -480,11 +493,11 @@ class VertexProxyPool:
                 db.execute("UPDATE pool SET next_index=?, rounds=rounds+? WHERE owner=?",
                            (next_index, int(not following), self.owner))
                 if ok:
-                    sample = db.execute("SELECT attempts, throttled+connection_errors FROM proxies WHERE id=?", (row["id"],)).fetchone()
+                    sample = db.execute("SELECT attempts, throttled+connection_errors, connection_errors FROM proxies WHERE id=?", (row["id"],)).fetchone()
                     db.execute("UPDATE pool SET current_url=?, current_index=?, next_at=?, retry_at=0, "
                                "owner='', lease_until=0, checking=NULL, rotations=rotations+1, last_error='', "
-                               "sample_attempts=?, sample_failures=? WHERE owner=?",
-                               (row["url"], row["id"], time.time() + state["interval_seconds"], sample[0], sample[1], self.owner))
+                               "sample_attempts=?, sample_failures=?, sample_connection_errors=? WHERE owner=?",
+                               (row["url"], row["id"], time.time() + state["interval_seconds"], sample[0], sample[1], sample[2], self.owner))
                 else:
                     db.execute("UPDATE pool SET last_error=? WHERE owner=?", (error, self.owner))
                 return ok
@@ -569,13 +582,6 @@ class VertexProxyPool:
             proxy_context["proxy"] = url
         try:
             yield item[0]
-        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ProxyError):
-            # A broken current proxy should not wait for the next timed rotation.
-            await self._db(lambda db: db.execute(
-                "UPDATE pool SET next_at=0, retry_at=0, last_error='当前代理连接失败，正在检查下一个' "
-                "WHERE enabled=1 AND current_url=?", (url,),
-            ))
-            raise
         finally:
             item[1] -= 1
             await self._retire_clients()

@@ -8,6 +8,7 @@ import hashlib
 from typing import Any, Dict, List, Optional
 
 from log import log
+from src.antigravity_identity import model_generation_defaults
 from src.converter.chatbox_fix import strip_chatbox_runtime_description
 from src.converter.image_input import normalize_inline_image_part
 from src.converter.thoughtSignature_fix import SKIP_THOUGHT_SIGNATURE_VALIDATOR
@@ -567,10 +568,6 @@ def _normalize_antigravity_request(
     """antigravity 模式专属处理，返回处理后的模型名"""
     # 客户端参数优先，模型后缀只提供默认思考等级。
     thinking = is_thinking_model(model)
-    # An explicit max/xhigh alias still sends a level when high is a default route.
-    default_thinking = model.lower() == "gemini-3.8-flash-high" or (
-        model.lower().startswith("gemini-4") and model.lower().endswith("-high")
-    )
     supports_thinking_level = (
         model.lower().startswith(("gemini-3", "gemini-4")) or "claude" in model.lower()
     )
@@ -583,7 +580,7 @@ def _normalize_antigravity_request(
     legacy_claude_thinking = model.lower() in {
         "claude-opus-4-6-thinking", "claude-sonnet-4-6-thinking"
     }
-    suffix = "" if default_thinking else model.lower().rsplit("-", 1)[-1]
+    suffix = model.lower().rsplit("-", 1)[-1]
     if "claude" in model.lower() and suffix == "thinking":
         suffix = "high"
     thinking_config = generation_config.get("thinkingConfig", {})
@@ -593,34 +590,31 @@ def _normalize_antigravity_request(
         if thinking_config.get("thinkingBudget") is None:
             thinking_config["thinkingBudget"] = 8192
     thinking_level = str(thinking_config.get("thinkingLevel") or "").strip().lower()
-    if thinking_level in {"none", "minimal", "max", "xhigh"}:
+    if thinking_level == "100" and xhigh_base:
+        thinking_level = "xhigh"
+    if thinking_level in {"none", "minimal", "low", "medium", "high", "max", "xhigh"}:
         thinking_config["thinkingLevel"] = compatible_thinking_level(thinking_level, model)
     client_thinking = bool(thinking_config.get("thinkingLevel")) or thinking_config.get("thinkingBudget") is not None
-    if (
-        supports_thinking_level and not client_thinking
-        and suffix in {"minimal", "low", "medium", "high", "xhigh"}
-    ):
-        generation_config.setdefault("thinkingConfig", {})["thinkingLevel"] = suffix.upper()
-    thinking_config = generation_config.get("thinkingConfig", {})
     if thinking_config.get("thinkingLevel"):
         thinking_config.pop("thinkingBudget", None)
     if xhigh_base and not tiered_hydrogen:
         level = str(thinking_config.get("thinkingLevel") or "").lower()
         if level == "xhigh":
             model = f"{xhigh_base}-xhigh"
-        elif suffix == "xhigh":
+        elif suffix == "xhigh" and client_thinking:
             level = level if level in {"low", "medium", "high"} else "high"
             model = f"{xhigh_base}-{level}"
 
-    # 针对 Gemini 模型：根据思考设置映射至真实的 Antigravity 后端模型 ID
-    if "gemini" in model.lower():
-        original_model = model
-        name = model.lower()
+    # 先解析上游型号，再取该型号的目录参数。
+    original_model = model
+    name = model.lower()
+    if "gemini" in name:
         default_variant = _ANTIGRAVITY_DEFAULT_VARIANTS.get(name)
         if default_variant:
             level = str(thinking_config.get("thinkingLevel") or "").lower()
             variant = level if level in {"low", "medium", "high"} else default_variant
             model = f"{name}-{variant}"
+            suffix = variant
 
         # Flash Lite 的等级别名只用于接收请求，上游使用基础型号。
         elif (
@@ -635,42 +629,39 @@ def _normalize_antigravity_request(
             model = "gemini-pro-agent"
             log.debug(f"[ANTIGRAVITY] 映射模型: {original_model} -> {model}")
 
-        # Gemini 3/4 使用思考等级，不与旧式预算混传。
-        if original_model.lower().startswith(("gemini-3", "gemini-4")):
+    elif "claude-opus-4-6" in name:
+        model = "claude-opus-4-6-thinking"
+    elif "claude-sonnet-4-6-thinking" in name:
+        model = "claude-sonnet-4-6"
+
+    limit, level = model_generation_defaults(model)
+    if generation_config.get("maxOutputTokens") is None:
+        generation_config["maxOutputTokens"] = limit or (
+            CLAUDE_MAX_OUTPUT_TOKENS if "claude" in name else GEMINI_MAX_OUTPUT_TOKENS
+        )
+
+    if supports_thinking_level and not client_thinking:
+        # Flash Lite 的等级由客户端别名指定，优先于基础型号的目录值。
+        if suffix in {"minimal", "low", "medium", "high", "xhigh"} and (
+            level is None or model.endswith("-flash-lite")
+        ):
+            level = suffix.upper()
+        if level is not None:
             thinking_config = generation_config.setdefault("thinkingConfig", {})
-            thinking_config.pop("thinkingBudget", None)
-            thinking_config["includeThoughts"] = return_thoughts
-        else:
-            # 对于 Gemini 2.5 系列，保留 thinkingConfig
-            if thinking:
-                if "thinkingConfig" not in generation_config:
-                    generation_config["thinkingConfig"] = {}
-                thinking_config = generation_config["thinkingConfig"]
-                if not thinking_config.get("thinkingLevel"):
-                    thinking_config["thinkingBudget"] = 1024
-                thinking_config["includeThoughts"] = return_thoughts
-    else:
-        # 针对非 Gemini 模型（如 Claude）
-        if thinking or ("claude" in model.lower() and thinking_config.get("thinkingLevel")):
-            # 只控制思考内容是否返回，不替客户端固定思考预算。
-            if "thinkingConfig" not in generation_config:
-                generation_config["thinkingConfig"] = {}
+            thinking_config["thinkingLevel"] = level
 
-            thinking_config = generation_config["thinkingConfig"]
-            thinking_config["includeThoughts"] = return_thoughts
-
-
-    if "claude" in model.lower():
-        # 2. Claude 模型关键词映射
-        # 使用关键词匹配而不是精确匹配，更灵活地处理各种变体
-        original_model = model
-        if "claude-opus-4-6" in model.lower():
-            model = "claude-opus-4-6-thinking"
-        elif "claude-sonnet-4-6-thinking" in model.lower():
-            model = "claude-sonnet-4-6"
-
-        if original_model != model:
-            log.debug(f"[ANTIGRAVITY] 映射模型: {original_model} -> {model}")
+    if thinking_config.get("thinkingLevel") == "XHIGH":
+        # AGY CLI serializes the extended level as the numeric enum.
+        thinking_config["thinkingLevel"] = 100
+    if name.startswith(("gemini-3", "gemini-4")):
+        thinking_config = generation_config.setdefault("thinkingConfig", {})
+        thinking_config.pop("thinkingBudget", None)
+        thinking_config["includeThoughts"] = return_thoughts
+    elif thinking or ("claude" in name and thinking_config.get("thinkingLevel")):
+        thinking_config = generation_config.setdefault("thinkingConfig", {})
+        if "gemini" in name and not thinking_config.get("thinkingLevel"):
+            thinking_config["thinkingBudget"] = 1024
+        thinking_config["includeThoughts"] = return_thoughts
 
     return model
 
@@ -930,12 +921,6 @@ def _normalize_generation_config(
                     flush=True,
                 )
                 thinking_config["thinkingBudget"] = CLAUDE_MIN_THINKING_BUDGET
-
-    # 官方标配 maxOutputTokens（在 thinkingConfig 剔除/钳制之后补齐）：
-    # Claude 64000（严禁超 64k），Gemini 家族 65536
-    default_max_output = CLAUDE_MAX_OUTPUT_TOKENS if is_claude else GEMINI_MAX_OUTPUT_TOKENS
-    if generation_config.get("maxOutputTokens") in (None, 65536, 64000):
-        generation_config["maxOutputTokens"] = default_max_output
 
     # generationConfig 内部键序: candidateCount -> maxOutputTokens -> thinkingConfig -> temperature -> topP -> topK -> 其余
     ordered_keys = [

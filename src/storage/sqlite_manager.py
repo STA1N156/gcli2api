@@ -372,11 +372,14 @@ class SQLiteManager:
                 async with db.execute("SELECT key, value FROM config") as cursor:
                     rows = await cursor.fetchall()
 
+                # Replace the snapshot so deletions in other workers are visible.
+                config = {}
                 for key, value in rows:
                     try:
-                        self._config_cache[key] = json.loads(value)
+                        config[key] = json.loads(value)
                     except json.JSONDecodeError:
-                        self._config_cache[key] = value
+                        config[key] = value
+                self._config_cache = config
 
             self._config_loaded = True
             log.debug(f"Loaded {len(self._config_cache)} config items into cache")

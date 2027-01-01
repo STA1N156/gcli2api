@@ -1,22 +1,12 @@
-import { useState } from "react";
-import { Check, Copy, ExternalLink, Github, RefreshCw } from "lucide-react";
+import CopyButton from "../components/CopyButton";
+import { ExternalLink, Github, RefreshCw } from "lucide-react";
 import { getBasePath } from "../basePath";
 
 export default function About({ version, onCheckUpdate, checkingUpdate }) {
-  const [copied, setCopied] = useState(null);
-  const [error, setError] = useState("");
-  const copy = async (value) => {
-    try {
-      await navigator.clipboard.writeText(value);
-      setCopied(value);
-    } catch {
-      setError("复制失败，请手动选择地址复制。");
-    }
-  };
   const base = window.location.origin + getBasePath() + "antigravity/";
   return (
-    <div className="space-y-5 info-page">
-      <section className="card">
+    <div className="info-page">
+      <section>
         <h2 className="section-title">API 接入</h2>
         <div className="divide-y divide-dark-700 mt-4">
           {[
@@ -34,23 +24,12 @@ export default function About({ version, onCheckUpdate, checkingUpdate }) {
                 {base}
                 {path}
               </code>
-              <button
-                className="icon-button"
-                aria-label={`复制 ${label} 地址`}
-                onClick={() => copy(base + path)}
-              >
-                {copied === base + path ? (
-                  <Check size={15} />
-                ) : (
-                  <Copy size={15} />
-                )}
-              </button>
+              <CopyButton value={base + path} label={`复制 ${label} 地址`}/>
             </div>
           ))}
         </div>
-        {error && <p className="text-red-400 text-xs">{error}</p>}
       </section>
-      <section className="card">
+      <section>
         <div className="flex items-center justify-between">
           <h2 className="section-title">版本信息</h2>
           <button
@@ -94,7 +73,7 @@ export default function About({ version, onCheckUpdate, checkingUpdate }) {
           <p className="text-amber-400 text-xs mt-4">{version.update_error}</p>
         )}
       </section>
-      <section className="card">
+      <section>
         <h2 className="section-title">关于</h2>
         <p className="text-xs text-gray-400 leading-7 mt-3">
           基于 AGY2API，遵循 CNC-1.0 许可证，仅供学习研究使用。

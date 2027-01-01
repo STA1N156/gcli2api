@@ -142,7 +142,8 @@ def stream_chunk_finishes_response(chunk: Any, state: dict, expected_candidates:
         if response is None:
             continue
         for index, candidate in enumerate(response.get("candidates") or []):
-            if isinstance(candidate, dict) and candidate.get("finishReason"):
+            if (isinstance(candidate, dict) and candidate.get("finishReason")
+                    and candidate["finishReason"] != "FINISH_REASON_UNSPECIFIED"):
                 state["finished"].add(candidate.get("index", index))
         # Ignore interim usage: final usage must accompany or follow completion.
         if len(state["finished"]) >= expected_candidates and response.get("usageMetadata"):

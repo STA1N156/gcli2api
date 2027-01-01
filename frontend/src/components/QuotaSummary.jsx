@@ -14,7 +14,7 @@ export function QuotaWindows({ windows }) {
           const known = typeof value === "number";
           return (
             <div key={family + period}>
-              <div className="flex items-center justify-between gap-2 text-xs">
+              <div className="flex items-center justify-between gap-2">
                 <span className="text-gray-400">
                   {family === "gemini" ? "Gemini" : "Claude"}{" "}
                   <span className="text-gray-500">
@@ -33,7 +33,7 @@ export function QuotaWindows({ windows }) {
                 <span
                   style={{
                     width: `${known ? Math.max(0, Math.min(100, value)) : 0}%`,
-                    background: family === "claude" ? "#66b6ad" : undefined,
+                    background: family === "claude" ? "var(--other)" : undefined,
                   }}
                 />
               </div>
@@ -91,7 +91,7 @@ export default function QuotaSummary() {
   };
   const result = snapshot?.result || snapshot;
   return (
-    <section className="card !p-5">
+    <section className="quota-summary">
       <div className="flex items-center justify-between gap-3">
         <button
           className="flex items-center gap-2 section-title"
@@ -128,7 +128,7 @@ export default function QuotaSummary() {
         </div>
       </div>
       {open && (
-        <div className="mt-6">
+        <div className="mt-4">
           <QuotaWindows windows={result?.model_summaries} />
           {error && <p className="mt-3 text-xs text-red-400">{error}</p>}
         </div>

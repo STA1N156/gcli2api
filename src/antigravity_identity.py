@@ -5,13 +5,28 @@ import uuid
 from typing import Any, Dict, List, Optional
 
 _model_enums = {}
+_model_defaults = {}
+_CLI_LEVELS = {1: "LOW", 2: "MEDIUM", 3: "HIGH", 100: 100}
 
 
 def update_model_enums(models):
     if not isinstance(models, dict):
         return
-    _model_enums.update({name: info["model"] for name, info in models.items()
-                         if isinstance(info, dict) and isinstance(info.get("model"), str)})
+    for name, info in models.items():
+        if not isinstance(info, dict):
+            continue
+        if isinstance(info.get("model"), str):
+            _model_enums[name] = info["model"]
+        limit, level = info.get("maxOutputTokens"), info.get("thinkingLevel")
+        _model_defaults[name] = (
+            limit if type(limit) is int and limit > 0 else None,
+            _CLI_LEVELS.get(level) if type(level) is int else None,
+        )
+
+
+def model_generation_defaults(model):
+    return _model_defaults.get(model, (None, None))
+
 
 def _stable_json(value: Any) -> Optional[str]:
     """稳定序列化（排序键），失败返回 None"""

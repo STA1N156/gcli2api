@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
-import { Check, ChevronDown, Copy, Plus, Trash2 } from "lucide-react";
+import CopyButton from "../components/CopyButton";
+import { Pencil, Plus, Search, ShieldCheck, Trash2 } from "lucide-react";
+import Drawer from "../components/Drawer";
 import api, { errorText } from "../api";
 
 const path = "/vertex/keys";
@@ -16,18 +18,17 @@ const safetyFilters = [
   ["HARM_CATEGORY_DANGEROUS_CONTENT", "危险内容"],
 ];
 
-export default function Vertex() {
+export default function Vertex({heading}) {
   const [data, setData] = useState(null);
   const [key, setKey] = useState("");
   const [projectId, setProjectId] = useState("");
   const [proxyUrl, setProxyUrl] = useState("");
+  const [drawer, setDrawer] = useState("");
   const [keysOpen, setKeysOpen] = useState(false);
   const [editing, setEditing] = useState(null);
   const [query, setQuery] = useState("");
   const [keyPage, setKeyPage] = useState(1);
-  const [modelMode, setModelMode] = useState("vertex/");
-  const [missingOnly, setMissingOnly] = useState(false);
-  const [copied, setCopied] = useState("");
+  const [filter, setFilter] = useState("all");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -53,14 +54,22 @@ export default function Vertex() {
     }
   }
 
+  function closeDrawer() {
+    if (busy) return;
+    setDrawer("");
+    setEditing(null);
+    setKey("");
+    setProjectId("");
+    setProxyUrl("");
+    setError("");
+  }
+
   async function addKey(event) {
     event.preventDefault();
     const payload = { key: key.trim(), project_id: projectId.trim() };
     if (proxyUrl.trim()) payload.proxy_url = proxyUrl.trim();
     if (await update(() => api.post(path, payload))) {
-      setKey("");
-      setProjectId("");
-      setProxyUrl("");
+      closeDrawer();
     }
   }
 
@@ -70,7 +79,7 @@ export default function Vertex() {
     if (editing.clearProxy) payload.proxy_url = "";
     else if (editing.proxyUrl.trim()) payload.proxy_url = editing.proxyUrl.trim();
     if (await update(() => api.patch(`${path}/${id}`, payload))) {
-      setEditing(null);
+      closeDrawer();
     }
   }
 
@@ -86,178 +95,108 @@ export default function Vertex() {
 
   const term = query.trim().toLowerCase();
   const keys = data?.keys || [];
-  const missing = keys.filter(item => !item.project_id).length;
+  const projects = new Map();
+  for (const {project_id:id} of keys) if (id) projects.set(id, (projects.get(id) || 0) + 1);
+  const models = data?.models.filter(model => model.startsWith("vertex/")).sort(compareModelNames) || [];
   const matches = keysOpen ? keys.filter(item =>
-    (!missingOnly || !item.project_id) && (!term || item.suffix.toLowerCase().includes(term) || item.project_id?.toLowerCase().includes(term))
+    (filter === "all" || (filter === "missing" ? !item.project_id : projects.get(item.project_id) > 1)) &&
+    (!term || item.suffix.toLowerCase().includes(term) || item.project_id?.toLowerCase().includes(term))
   ) : [];
   const pages = Math.max(1, Math.ceil(matches.length / 25));
   const page = Math.min(keyPage, pages);
-  async function copyModel(model) {
-    try {
-      await navigator.clipboard.writeText(model);
-      setCopied(model);
-    } catch {
-      setError("复制失败，可选中模型名手动复制。");
-    }
-  }
-
-  return (
-    <div className="vertex-layout">
-      {error && <div role="alert" className="notice notice-error">{error}</div>}
-      {data && <div className="card metric-grid">
-        <div><span>已保存 Key</span><strong>{keys.length.toLocaleString()}</strong></div>
-        <div><span>独立项目</span><strong>{new Set(keys.map(item => item.project_id).filter(Boolean)).size.toLocaleString()}</strong></div>
-        <div><span>缺少项目 ID</span><strong className={missing ? "tone-amber" : ""}>{missing}</strong></div>
-        <div><span>基础模型</span><strong>{data.models.filter(model => model.startsWith("vertex/")).length}</strong></div>
-      </div>}
-      <section className="card vertex-credentials grid gap-4">
-        <h2 className="section-title">添加 Vertex Key</h2>
-        <form onSubmit={addKey} className="grid gap-2">
-          <div className="flex flex-wrap items-end gap-2">
-            <label className="grid min-w-[10rem] flex-1 gap-2 font-medium">
-              Vertex API Key
-              <input
-                className="input" type="password" autoComplete="off" maxLength={256}
-                value={key} onChange={(event) => setKey(event.target.value)} required
-              />
-            </label>
-            <label className="grid min-w-[10rem] flex-1 gap-2 font-medium">
-              Google Cloud Project ID
-              <input
-                className="input" autoComplete="off" maxLength={30}
-                value={projectId} onChange={(event) => setProjectId(event.target.value)} required
-              />
-            </label>
-            <label className="grid min-w-[10rem] flex-1 gap-2 font-medium">
-              专属代理
-              <input
-                className="input" type="password" autoComplete="off" placeholder="留空使用全局代理"
-                value={proxyUrl} onChange={(event) => setProxyUrl(event.target.value)}
-              />
-            </label>
-            <button type="submit" className="btn btn-primary" disabled={busy || !data || !key.trim() || !projectId.trim()}>
-              <Plus size={16} /> 添加 Key
-            </button>
+  const warning = error && <div role="alert" className="notice notice-error">{error}</div>;
+  const copy = id => <CopyButton className="copy-model" value={id} label={"复制 " + id}><code>{id}</code></CopyButton>;
+  return <>
+    {heading(<div className="toolbar">
+      <button className="btn btn-secondary" disabled={!data || busy} onClick={() => setDrawer("安全过滤")}><ShieldCheck size={16}/>安全过滤</button>
+      <button className="btn btn-primary" disabled={!data || busy} onClick={() => setDrawer("添加密钥")}><Plus size={16}/>添加密钥</button>
+    </div>, "Vertex AI")}
+    {!drawer && warning}
+    {!data ? !error && <div className="empty-state">正在读取密钥…</div> : <section className="vertex-list">
+      <div className="section-bar listing-bar">
+        <div className="tabs">
+          <button aria-pressed={!keysOpen} onClick={() => setKeysOpen(false)}>模型目录 <span>{models.length}</span></button>
+          <button aria-pressed={keysOpen} onClick={() => setKeysOpen(true)}>密钥列表 <span>{keys.length}</span></button>
+        </div>
+        <span className="page-note">{projects.size} 个独立项目</span>
+      </div>
+      {keysOpen ? <>
+        <div className="toolbar key-filters">
+          <label className="search-field"><Search size={16}/><input type="search" aria-label="搜索已保存的 Key"
+            placeholder="搜索项目 ID 或 Key 末四位" value={query}
+            onChange={event => { setQuery(event.target.value); setKeyPage(1); }}/></label>
+          <div className="choice-options">
+            {[["all","全部"],["missing","缺少项目 ID"],["duplicate","重复项目"]].map(([id,label]) =>
+              <button key={id} aria-pressed={filter===id} onClick={() => {setFilter(id);setKeyPage(1);}}>{label}</button>)}
           </div>
-        </form>
-        {data?.keys.length > 0 ? (
-          <div>
-            <button
-              type="button" className="section-title flex w-full items-center justify-between gap-2 py-2"
-              aria-expanded={keysOpen} aria-controls="vertex-key-list"
-              onClick={() => setKeysOpen((open) => !open)}
-            >
-              已保存的 Key（{data.keys.length}）
-              <ChevronDown size={16} className={keysOpen ? "rotate-180" : ""} aria-hidden="true" />
-            </button>
-            {keysOpen && <div className="flex flex-wrap items-center gap-3 my-3"><input className="input flex-1 min-w-[12rem]" type="search" aria-label="搜索已保存的 Key"
-              placeholder="搜索项目 ID 或 Key 末四位" value={query}
-              onChange={event => { setQuery(event.target.value); setKeyPage(1); }} />
-              <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={missingOnly}
-                onChange={e => {setMissingOnly(e.target.checked); setKeyPage(1);}}/>缺少项目 ID</label></div>}
-            <ul id="vertex-key-list" hidden={!keysOpen} className="divide-y divide-dark-700">
-              {keysOpen && matches.slice((page - 1) * 25, page * 25).map(({ id, suffix, project_id, has_proxy }) => (
-                <li key={id} className="flex flex-wrap items-center gap-2 py-2">
-                  <code>•••• {suffix}</code>
-                  {editing?.id === id ? (
-                    <form onSubmit={(event) => saveKey(event, id)} className="flex flex-1 flex-wrap items-center gap-2">
-                      <input
-                        className="input min-w-[10rem] flex-1" aria-label={`Key ${suffix} 的 Project ID`}
-                        value={editing.projectId} maxLength={30} required
-                        onChange={(event) => setEditing({ ...editing, projectId: event.target.value })}
-                      />
-                      <input
-                        className="input min-w-[10rem] flex-1" type="password" autoComplete="off"
-                        aria-label={`Key ${suffix} 的专属代理`}
-                        placeholder={has_proxy ? "留空保留现有代理" : "留空使用全局代理"}
-                        disabled={editing.clearProxy} value={editing.proxyUrl}
-                        onChange={(event) => setEditing({ ...editing, proxyUrl: event.target.value })}
-                      />
-                      {has_proxy && (
-                        <label className="flex items-center gap-2">
-                          <input type="checkbox" checked={editing.clearProxy}
-                            onChange={(event) => setEditing({ ...editing, clearProxy: event.target.checked })} />
-                          移除专属代理
-                        </label>
-                      )}
-                      <button type="submit" className="btn btn-primary" disabled={busy || !editing.projectId.trim()}>保存</button>
-                      <button type="button" className="btn btn-secondary" disabled={busy} onClick={() => setEditing(null)}>取消</button>
-                    </form>
-                  ) : (
-                    <button
-                      type="button" className="btn btn-secondary" disabled={busy}
-                      title="编辑 Project ID 和代理"
-                      onClick={() => setEditing({ id, projectId: project_id, proxyUrl: "", clearProxy: false })}
-                    >
-                      {project_id || "补填 Project ID"}
-                      {has_proxy && <span className="text-gray-400"> · 专属代理</span>}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="icon-button ml-auto"
-                    title="删除 Key"
-                    aria-label={`删除末尾为 ${suffix} 的 Key`}
-                    disabled={busy}
-                    onClick={() => {
-                      if (window.confirm(`删除末尾为 ${suffix} 的 Key？`)) update(() => api.delete(`${path}/${id}`));
-                    }}
-                  >
-                    <Trash2 size={16} />
-                  </button>
-                </li>
-              ))}
-            </ul>
-            {keysOpen && <div className="key-pages">
-              <span>{matches.length ? "共 " + matches.length + " 把" : "没有匹配的 Key"}</span>
-              {pages > 1 && <>
-                <button disabled={page === 1} onClick={() => setKeyPage(page - 1)}>上一页</button>
-                <span>{page} / {pages}</span>
-                <button disabled={page === pages} onClick={() => setKeyPage(page + 1)}>下一页</button>
-              </>}
-            </div>}
-          </div>
-        ) : <p className="text-gray-500">{data ? "尚未添加 Key" : error ? "读取 Key 失败" : "正在加载"}</p>}
-      </section>
-      <section className="card grid gap-3">
-        <h2 className="section-title">安全过滤</h2>
+        </div>
+        <table className="keys-table">
+          <thead><tr><th>项目 ID</th><th>API Key</th><th>代理</th><th>操作</th></tr></thead>
+          <tbody>{matches.slice((page-1)*25,page*25).map(item =>
+            <tr key={item.id}>
+              <td>{item.project_id || <span className="tone-amber">待补填</span>}</td>
+              <td><code>•••• {item.suffix}</code></td><td>{item.has_proxy ? "专属代理" : "—"}</td>
+              <td>
+                <button className="icon-button" title="编辑" aria-label={"编辑 " + item.suffix} disabled={busy}
+                  onClick={() => {
+                    setEditing({id:item.id,projectId:item.project_id,hasProxy:item.has_proxy,clearProxy:false,proxyUrl:"",suffix:item.suffix});
+                    setDrawer("编辑密钥");
+                  }}><Pencil size={15}/></button>
+                <button className="icon-button" title="删除" aria-label={"删除 " + item.suffix} disabled={busy}
+                  onClick={() => {if (window.confirm(`删除末尾为 ${item.suffix} 的 Key？`)) update(() => api.delete(path+"/"+item.id));}}>
+                  <Trash2 size={16}/>
+                </button>
+              </td>
+            </tr>)}</tbody>
+        </table>
+        <div className="key-pages">
+          <span>{matches.length ? "共 " + matches.length + " 把" : "没有匹配的 Key"}</span>
+          {pages > 1 && <>
+            <button disabled={page === 1} onClick={() => setKeyPage(page-1)}>上一页</button>
+            <span>{page} / {pages}</span>
+            <button disabled={page === pages} onClick={() => setKeyPage(page+1)}>下一页</button>
+          </>}
+        </div>
+      </> : models.length ? <table className="models-table">
+        <thead><tr><th>基础模型</th><th>普通生成</th><th>流式抗截断</th></tr></thead>
+        <tbody>{models.map(id => <tr key={id}>
+          <td>{id.slice(7)}</td>
+          <td>{copy(id)}</td>
+          <td>{data.models.includes("流式抗截断/" + id.slice(7)) ? copy("流式抗截断/" + id.slice(7)) : "—"}</td>
+        </tr>)}</tbody>
+      </table> : <div className="empty-state">添加密钥和项目 ID 后可查看模型</div>}
+    </section>}
+    {drawer && <Drawer title={drawer} onClose={closeDrawer}>
+      {warning}
+      {drawer === "安全过滤" ? <>
         <p className="page-note">拦截中等及以上风险，修改即时生效。</p>
-        <ul className="safety-list">
-          {safetyFilters.map(([category, label]) => {
-            const enabled = data?.safety_filters?.[category] === true;
-            return (
-              <li key={category} className="flex items-center justify-between gap-3">
-                <span>{label}</span>
-                <button
-                  type="button" className="switch" role="switch" aria-label={label}
-                  aria-checked={enabled} disabled={busy || !data}
-                  onClick={() => toggleSafetyFilter(category, !enabled)}
-                >
-                  <span />
-                </button>
-              </li>
-            );
-          })}
-        </ul>
-      </section>
-      {data?.models.length > 0 && (
-        <section className="card vertex-models grid gap-3">
-          <h2 className="section-title">模型名称</h2>
-          <div className="choice-options" role="group" aria-label="模型模式">
-            {["vertex/", "流式抗截断/"].map(prefix => <button key={prefix} aria-pressed={prefix === modelMode}
-              onClick={() => setModelMode(prefix)}>{prefix === "vertex/" ? "普通生成" : "流式抗截断"}</button>)}
-          </div>
-          <ul className="model-list">
-            {data.models.filter(model => model.startsWith(modelMode)).sort(compareModelNames).map(model => (
-              <li key={model}><code>{model}</code>
-                <button className="icon-button" aria-label={"复制 " + model} title={copied === model ? "已复制" : "复制模型名称"} onClick={() => copyModel(model)}>
-                  {copied === model ? <Check size={15} /> : <Copy size={15} />}
-                </button>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
-    </div>
-  );
+        <ul className="safety-list">{safetyFilters.map(([category,label]) => {
+          const enabled = data?.safety_filters?.[category] === true;
+          return <li key={category}>{label}
+            <button type="button" className="switch" role="switch" aria-label={label}
+              aria-checked={enabled} disabled={busy} onClick={() => toggleSafetyFilter(category,!enabled)}><span/></button>
+          </li>;
+        })}</ul>
+      </> : <form onSubmit={editing ? event => saveKey(event,editing.id) : addKey}>
+        {editing ? <code>•••• {editing.suffix}</code> : <label>Vertex API Key
+          <input className="input" type="password" autoComplete="off" maxLength={256}
+            value={key} onChange={event => setKey(event.target.value)} required/>
+        </label>}
+        <label>Google Cloud Project ID
+          <input className="input" autoComplete="off" maxLength={30} required value={editing ? editing.projectId : projectId}
+            onChange={e => editing ? setEditing({...editing,projectId:e.target.value}) : setProjectId(e.target.value)}/>
+        </label>
+        <label>专属代理
+          <input className="input" type="password" autoComplete="off" disabled={editing?.clearProxy}
+            placeholder={editing?.hasProxy ? "留空保留现有代理" : "可选"} value={editing ? editing.proxyUrl : proxyUrl}
+            onChange={e => editing ? setEditing({...editing,proxyUrl:e.target.value}) : setProxyUrl(e.target.value)}/>
+        </label>
+        {editing?.hasProxy && <label className="toolbar"><input type="checkbox" checked={editing.clearProxy}
+          onChange={event => setEditing({...editing,clearProxy:event.target.checked})}/>移除专属代理</label>}
+        <button className="btn btn-primary" disabled={busy || (editing ? !editing.projectId.trim() : !key.trim() || !projectId.trim())}>
+          {busy ? "保存中…" : "保存"}
+        </button>
+      </form>}
+    </Drawer>}
+  </>;
 }

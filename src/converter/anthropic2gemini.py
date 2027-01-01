@@ -1053,6 +1053,10 @@ async def gemini_stream_to_anthropic_stream(
                     output_tokens = converted_usage["output_tokens"]
                     cached_input_tokens = converted_usage.get("cache_read_input_tokens", 0)
 
+            # Usage may follow the final candidate in a separate event.
+            if finish_reason:
+                continue
+
             # 发送 message_start（仅一次）
             if not message_start_sent:
                 message_start_sent = True
@@ -1237,10 +1241,8 @@ async def gemini_stream_to_anthropic_stream(
                     
                     continue
 
-            # 检查是否结束
-            if candidate.get("finishReason"):
+            if candidate.get("finishReason") != "FINISH_REASON_UNSPECIFIED":
                 finish_reason = candidate.get("finishReason")
-                break
 
         # 关闭最后的内容块
         close_evt = _close_block()

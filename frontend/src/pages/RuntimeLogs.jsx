@@ -88,7 +88,7 @@ export default function RuntimeLogs() {
     (filter === "all" || (filter === "WARNING" ? /\bWARN(?:ING)?\b/i.test(line) : line.toUpperCase().includes(filter))) && line.toLowerCase().includes(keyword)
   );
   return (
-    <div className="space-y-5">
+    <div className="logs-page space-y-5">
       <div className="toolbar">
         <button
           className={`btn ${connected ? "btn-secondary" : "btn-primary"}`}
@@ -137,7 +137,7 @@ export default function RuntimeLogs() {
           {shown.length ? shown.map((line, index) => <span key={index} className={/\bERROR\b/i.test(line) ? "error" : /\bWARN(?:ING)?\b/i.test(line) ? "warning" : ""}>{line}{"\n"}</span>) : lines.length ? "没有匹配的日志。" : connected ? "等待新日志…" : "连接日志流后在此查看。"}
         </pre>
       </div>
-      <section className="card">
+      <section className="capture-tools">
         <div className="flex items-center justify-between gap-4 flex-wrap">
           <div>
             <h2 className="section-title">请求体排查</h2>

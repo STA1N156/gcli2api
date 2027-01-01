@@ -35,6 +35,21 @@ class ProxyPoolTests(unittest.IsolatedAsyncioTestCase):
             parse_proxies("http://secret:password@server.test:99999")
         self.assertNotIn("password", str(error.exception))
 
+    async def test_counts_400_as_success_without_changing_other_failures(self):
+        proxy = "http://user:pass@one.test:8001"
+        for status in (200, 400, 429, 502):
+            self.pool._record_attempt(proxy, status)
+            self.pool.record_result(proxy, status)
+            self.pool.record_usage("gemini-3.7-flash", status, 1, int(status == 429), 0, 0)
+        await self.pool.stop()
+        stats = (await self.pool.status())["items"][0]["stats"]
+        self.assertEqual((stats["attempts"], stats["successes"], stats["throttled"]), (4, 2, 1))
+        self.assertEqual((stats["final_requests"], stats["final_successes"]), (4, 2))
+        rows = (await self.pool.usage(15))["rows"]
+        self.assertEqual(sum(row["requests"] for row in rows), 4)
+        self.assertEqual(sum(row["succeeded"] for row in rows), 2)
+        self.assertEqual(sum(row["final_429"] for row in rows), 1)
+
     async def test_workers_share_order_skip_bad_and_wrap(self):
         worker = VertexProxyPool(self.pool.path)
         worker._probe = self.pool._probe = AsyncMock(side_effect=lambda url: ("two.test" not in url, 20, ""))
@@ -153,7 +168,7 @@ class ProxyPoolTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await self.pool._claim())
         await self.pool._rotate()
         await self.pool._db(lambda db: db.execute(
-            "UPDATE proxies SET attempts=1099, throttled=960, connection_errors=20 WHERE id=1"))
+            "UPDATE proxies SET attempts=1099, throttled=972, connection_errors=5 WHERE id=1"))
         await self.pool.configure(block_after_requests=100)
         self.assertEqual((await self.pool.status())["items"][0]["status"], "healthy")
         await self.pool._db(lambda db: db.execute("UPDATE proxies SET attempts=1100 WHERE id=1"))
@@ -163,6 +178,32 @@ class ProxyPoolTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(state["current_index"], 1)
         self.assertEqual(state["next_at"], 0)
         self.assertEqual(state["items"][0]["stats"]["attempts"], 1100)
+
+    async def test_six_connection_failures_skip_current_visit_across_workers(self):
+        await self.pool._db(lambda db: db.execute(
+            "UPDATE proxies SET attempts=10000, successes=9900, connection_errors=100 WHERE id=1"))
+        self.pool._probe = AsyncMock(return_value=(True, 10, ""))
+        self.assertTrue(await self.pool._claim())
+        await self.pool._rotate()
+        await self.pool._db(lambda db: db.execute(
+            "UPDATE proxies SET attempts=10005, connection_errors=105 WHERE id=1"))
+        await self.pool.configure(block_after_requests=1000000)
+        self.assertEqual((await self.pool.status())["items"][0]["status"], "healthy")
+        other = VertexProxyPool(self.pool.path)
+        other._record_attempt(self.pool.state["current_url"], None)
+        await other.stop()
+        state = await self.pool.status()
+        self.assertEqual(state["items"][0]["status"], "skipped")
+        self.assertIn("连接失败超过 5 次", state["items"][0]["error"])
+        self.assertEqual(state["next_at"], 0)
+        self.assertEqual(state["current_index"], 1)
+        for expected in (2, 3, 1):
+            self.assertTrue(await self.pool._claim())
+            await self.pool._rotate()
+            self.assertEqual((await self.pool.status())["current_index"], expected)
+            await self.pool.rotate()
+        await self.pool.configure(block_after_requests=1000000)
+        self.assertEqual((await self.pool.status())["items"][0]["status"], "healthy")
 
     async def test_current_page_accounts_for_deleted_proxies(self):
         await self.pool.import_proxies("\n".join(f"proxy{i}.test:8080" for i in range(60)), replace=True)
@@ -195,7 +236,9 @@ class ProxyPoolTests(unittest.IsolatedAsyncioTestCase):
                     if not streaming:
                         raise httpx.ConnectError("Disconnected")
                     return httpx.Response(200, stream=BrokenStream(output if after_output else metadata))
-                return httpx.Response(200, content=output) if streaming else httpx.Response(200, json={"text": "OK"})
+                return httpx.Response(200, content=output) if streaming else httpx.Response(200, json={
+                    "candidates": [{"content": {"parts": [{"text": "OK"}]}}],
+                })
 
             self.pool.state.update(current_url=proxy)
             previous = self.pool._clients.pop(proxy, None)

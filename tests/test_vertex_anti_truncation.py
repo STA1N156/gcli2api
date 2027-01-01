@@ -1,12 +1,50 @@
 import copy
 import unittest
 
-from src.api.vertex import _payload
-from src.converter.anti_truncation import REPLY_TOOL_INSTRUCTION, apply_anti_truncation
+from src.api.vertex import _ReplyParts, _payload
+from src.converter.anti_truncation import REPLY_TOOL_INSTRUCTION, ReplyToolStream, apply_anti_truncation
 from src.converter.openai2gemini import convert_tool_choice_to_tool_config
 
 
 class VertexAntiTruncationTests(unittest.TestCase):
+    def test_interleaved_reply_and_client_tool_arguments(self):
+        vertex = _ReplyParts(True, False)
+        an = ReplyToolStream()
+        received = []
+        for ident, name, key, value, more in [
+            ("a", "weather", "city", "Bei", True),
+            ("r", "output_reply", "content", "Hello ", True),
+            ("b", "weather", "city", "Shang", True),
+            ("a", None, "city", "jing", False),
+            ("r", None, "content", "world", False),
+            ("b", None, "city", "hai", False),
+        ]:
+            call = {"id": ident, "willContinue": more, "partialArgs": [
+                {"jsonPath": "$." + key, "stringValue": value}]}
+            if name:
+                call["name"] = name
+            chunk = {"candidates": [{"content": {"parts": [{"functionCall": call}]}}]}
+            an.process(chunk)
+            result = vertex.convert(chunk)
+            if result:
+                received.extend(result["candidates"][0]["content"]["parts"])
+        self.assertFalse(vertex.pending)
+        self.assertEqual([p["text"] for p in received if "text" in p], ["Hello ", "world"])
+        for parts in (received, an.finish()["candidates"][0]["content"]["parts"]):
+            self.assertEqual("".join(p.get("text", "") for p in parts), "Hello world")
+            calls = [p["functionCall"] for p in parts if "functionCall" in p]
+            self.assertEqual([(c["id"], c["args"]["city"]) for c in calls], [("a", "Beijing"), ("b", "Shanghai")])
+
+    def test_partial_reply_then_final_snapshot_does_not_duplicate_text(self):
+        vertex = _ReplyParts(True, False)
+        calls = [{"name": "output_reply", "id": "r", "willContinue": True,
+                  "partialArgs": [{"jsonPath": "$.content", "stringValue": "Hello"}]},
+                 {"args": {"content": "Hello world"}}]
+        parts = [vertex.convert({"candidates": [{"content": {"parts": [{"functionCall": call}]}}]})
+                 ["candidates"][0]["content"]["parts"][0] for call in calls]
+        self.assertEqual(parts, [{"text": "Hello"}, {"text": " world"}])
+        self.assertFalse(vertex.pending)
+
     def test_existing_tools_use_any_and_keep_reply_tool_available(self):
         tool = {"functionDeclarations": [{"name": "lookup", "parameters": {"type": "OBJECT"}}]}
         for mode in (None, "AUTO", "ANY", "NONE"):

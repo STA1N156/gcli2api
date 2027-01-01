@@ -11,8 +11,9 @@ export default function UploadPage() {
 
   const addFiles = (fileList) => {
     const valid = Array.from(fileList).filter(
-      (f) => f.name.endsWith(".json") || f.name.endsWith(".zip"),
+      (f) => /\.(json|zip)$/i.test(f.name),
     );
+    if (!valid.length) { setResults({error:"请选择 JSON 或 ZIP 文件"}); return; }
     setFiles((prev) => {
       const names = new Set(prev.map((f) => f.name));
       return [...prev, ...valid.filter(f => !names.has(f.name) && names.add(f.name))];
@@ -55,7 +56,7 @@ export default function UploadPage() {
 
       {/* 上传区域 */}
       <div
-        className={`card drop-zone border-dashed text-center cursor-pointer transition-colors ${
+        className={`drop-zone border-dashed text-center cursor-pointer transition-colors ${
           dragOver
             ? "border-purple-500 bg-purple-500/10"
             : "border-dark-600 hover:border-dark-500"
@@ -99,7 +100,7 @@ export default function UploadPage() {
 
       {/* 文件列表 */}
       {files.length > 0 && (
-        <div className="card space-y-3">
+        <div className="space-y-3">
           <div className="flex items-center justify-between">
             <h4 className="text-sm font-medium text-gray-300">
               已选择 {files.length} 个文件
@@ -158,7 +159,7 @@ export default function UploadPage() {
 
       {/* 上传结果 */}
       {results && (
-        <div className="card space-y-3">
+        <div className="space-y-3">
           {results.error ? (
             <div className="bg-red-500/10 border border-red-500/30 text-red-400 px-4 py-3 rounded-lg">
               {results.error}

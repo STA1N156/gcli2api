@@ -1,12 +1,11 @@
 import {
-  Check,
   ChevronDown,
-  Copy,
   ExternalLink,
   Loader2,
   LogIn,
 } from "lucide-react";
 import { useState } from "react";
+import CopyButton from "../components/CopyButton";
 import Modal from "../components/Modal";
 import api from "../api";
 
@@ -18,7 +17,6 @@ export default function OAuth() {
   const [showCallbackInput, setShowCallbackInput] = useState(false);
   const [credsContent, setCredsContent] = useState("");
   const [message, setMessage] = useState(null);
-  const [copied, setCopied] = useState(false);
 
   const startAuth = async () => {
     setLoading(true);
@@ -87,12 +85,6 @@ export default function OAuth() {
     }
   };
 
-  const copyUrl = () => {
-    navigator.clipboard.writeText(authUrl);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1500);
-  };
-
   const downloadCreds = () => {
     const blob = new Blob([credsContent], { type: "application/json" });
     const url = URL.createObjectURL(blob);
@@ -105,10 +97,11 @@ export default function OAuth() {
 
   return (
     <div className="auth-page space-y-5">
-      <div className="card">
+      <div>
       <ol className="auth-progress">{["获取链接","Google 授权","保存凭证"].map((step,i) =>
         <li key={step} className={i <= (credsContent ? 2 : authUrl ? 1 : 0) ? "reached" : ""}><b>{i+1}</b>{step}</li>)}</ol>
-      <p className="page-note my-5">使用 Google 账号授权。完成后系统将保存凭证，并读取项目 ID 和订阅等级。</p>
+      {!authUrl && <h2 className="auth-start-title">连接 Google 账号</h2>}
+      {!authUrl && <p className="page-note mb-5">授权后自动读取项目 ID 和订阅等级。</p>}
 
       {/* 消息提示弹窗 */}
       {message && (
@@ -131,20 +124,20 @@ export default function OAuth() {
       <button
         onClick={startAuth}
         disabled={loading}
-        className="btn btn-primary flex items-center gap-2 disabled:opacity-50"
+        className={authUrl ? "quiet-link mt-4" : "btn btn-primary"}
       >
         {loading ? (
           <Loader2 className="animate-spin" size={18} />
         ) : (
           <LogIn size={18} />
         )}
-        获取认证链接
+        {authUrl ? "重新获取链接" : "获取认证链接"}
       </button>
 
       </div>
 
       {authUrl && (
-        <div className="card space-y-4">
+        <div className="auth-step space-y-4">
           <h3 className="font-semibold">认证链接</h3>
           <div className="bg-dark-800 border border-purple-500/30 rounded-lg p-4 flex items-center justify-between gap-3">
             <a
@@ -153,26 +146,12 @@ export default function OAuth() {
               rel="noopener noreferrer"
               className="text-purple-400 hover:text-purple-300 break-all text-sm flex items-center gap-1"
             >
-              点击此链接进行 Google 认证 <ExternalLink size={14} />
+              前往 Google 授权 <ExternalLink size={14} />
             </a>
-            <button
-              onClick={copyUrl}
-              className="btn btn-secondary text-xs px-3 py-1.5 flex items-center gap-1 flex-shrink-0"
-            >
-              {copied ? <Check size={14} /> : <Copy size={14} />}
-              {copied ? "已复制" : "复制"}
-            </button>
+            <CopyButton className="btn btn-secondary" label="复制授权链接" value={authUrl}>复制</CopyButton>
           </div>
 
-          <div className="bg-blue-500/10 border border-blue-500/30 rounded-lg p-4 text-sm text-gray-400">
-            <p className="font-medium text-blue-400 mb-2">使用说明</p>
-            <ol className="list-decimal list-inside space-y-1">
-              <li>点击上方认证链接，在新窗口中完成 Google 账号授权</li>
-              <li>授权成功后会跳转到 localhost 显示成功页面</li>
-              <li>关闭 OAuth 窗口，返回本页面</li>
-              <li>点击下方"获取凭证"按钮完成流程</li>
-            </ol>
-          </div>
+          <p className="page-note">授权后返回这里获取凭证。回调页面无法打开时可粘贴完整地址。</p>
 
           {/* 快捷回调URL */}
           <div className="border border-dark-600 rounded-lg">
@@ -225,7 +204,7 @@ export default function OAuth() {
 
       {/* 凭证内容 */}
       {credsContent && (
-        <div className="card space-y-4">
+        <div className="auth-step space-y-4">
           <h3 className="font-semibold">凭证内容</h3>
           <pre className="bg-dark-800 border border-dark-600 rounded-lg p-4 text-xs text-gray-300 overflow-x-auto max-h-96 overflow-y-auto">
             {credsContent}

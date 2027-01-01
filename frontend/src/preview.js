@@ -61,7 +61,7 @@ const summary = {
   ),
 };
 let capture = { active: false, captured_count: 0, target_count: 3 };
-const models = ["gemini-4-argon","gemini-4-hydrogen","gemini-4-neon","gemini-3.8-flash","gemini-4-carbon","gemini-3.7-flash","gemini-3.5-flash","gemini-3.1-pro-preview"];
+const models = ["gemini-helium","gemini-4-argon","gemini-4-hydrogen","gemini-4-neon","gemini-3.8-flash","gemini-4-carbon","gemini-3.7-flash","gemini-3.5-flash","gemini-3.1-pro-preview"];
 let keys = Array.from({length:86}, (_,i) => ({
   id: String(i), suffix: String(1100+i), project_id:i < 84 ? "sample-" + (i+1) : "", has_proxy:i % 12 === 0,
 }));
@@ -113,7 +113,7 @@ export async function respond(config) {
     return result({
       success: true,
       version: "local-preview",
-      antigravity_cli_version: "2.37.0",
+      antigravity_cli_version: "1.6.7",
       date: "本地开发",
       message: "上游 React 面板适配与样式优化",
       check_update: !!params.check_update,
@@ -144,8 +144,8 @@ export async function respond(config) {
     const stats = id => ({attempts:200, successes:198-id%60, throttled:id%60, connection_errors:2, final_requests:180, final_successes:178-id%40});
     const current = stats(pool.current_index);
     const page = Number(params.page || 1);
-    return result({...pool,server_time,current_page:Math.ceil(pool.current_index/50),counts:{healthy:304,failed:16},current_stats:current,
-      sample_attempts:120,sample_failures:Math.floor((current.throttled+current.connection_errors)/2),
+    return result({...pool,page,server_time,current_position:pool.current_index,current_page:Math.ceil(pool.current_index/50),counts:{healthy:304,failed:16},current_stats:current,
+      sample_attempts:120,sample_connection_errors:1,sample_failures:Math.floor((current.throttled+current.connection_errors)/2),
       items:Array.from({length: Math.min(50,pool.total-(page-1)*50)}, (_,i) => {
         const id = (page-1)*50+i+1;
         return {id,address:"http://node-"+id+".example:8080",latency_ms:89+id,status:id%20?"healthy":"failed",stats:stats(id)};

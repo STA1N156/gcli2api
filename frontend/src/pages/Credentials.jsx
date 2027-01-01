@@ -91,7 +91,12 @@ export default function Credentials() {
           error_code_filter: errorCode,
         },
       })
-      .then(({ data: result }) => setData(result))
+      .then(({ data: result }) => {
+        if (controller.signal.aborted) return;
+        const last = Math.max(1, Math.ceil(result.total / size));
+        if (page > last) setPage(last);
+        else setData(result);
+      })
       .catch((err) => {
         if (err.code !== "ERR_CANCELED")
           setNotice({ error: true, text: errorText(err) });
@@ -273,19 +278,11 @@ export default function Credentials() {
   };
 
   return (
-    <div className="space-y-4">
-      <AccountLoad data={concurrency} error={loadError}/>
-      <div className="account-summary card">
-        {[["all","全部账号","total"],["normal","正常","normal"],["abnormal","待检查","abnormal"]].map(([value,label,key]) =>
-          <button key={key} aria-pressed={value === status} onClick={() => reset(value)}>
-            <span>{label}</span><strong>{number(data.stats[key])}</strong>
-          </button>)}
-        <div className="account-health">
-          <div className="quota-track"><span style={{width: (data.stats.total ? 100 * data.stats.normal / data.stats.total : 0) + "%"}}/></div>
-          {data.stats.total ? (100 * data.stats.normal / data.stats.total).toFixed(1) + "% 正常" : "—"}
-        </div>
+    <div className="accounts-page">
+      <div className="account-insights">
+        <AccountLoad data={concurrency} error={loadError}/>
+        <QuotaSummary/>
       </div>
-      <QuotaSummary />
       {notice && (
         <div
           role="status"
@@ -298,38 +295,21 @@ export default function Credentials() {
           </button>
         </div>
       )}
-      <div className="flex items-center justify-between gap-3 pt-3">
-        <h2 className="section-title">
-          账号列表{" "}
-          <span className="ml-2 text-gray-500 text-xs font-normal">
-            {data.total.toLocaleString()}
-          </span>
-        </h2>
-        <div className="flex gap-2">
-          <button
-            className="btn btn-secondary !text-xs !px-3 !py-2"
-            onClick={() => download()}
-            disabled={busy}
-          >
-            <Download size={14} />
-            导出
-          </button>
-          <button
-            className="btn btn-secondary !text-xs !px-3 !py-2"
-            onClick={refresh}
-            disabled={loading || busy}
-          >
-            <RefreshCw size={14} className={loading ? "animate-spin" : ""} />
-            刷新
-          </button>
+      <section className="accounts-list">
+      <div className="section-bar accounts-actions">
+        <div className="tabs" role="group" aria-label="账号状态">
+          {[["all","全部账号","total"],["normal","正常","normal"],["abnormal","待检查","abnormal"]].map(([value,label,key]) =>
+            <button key={key} aria-pressed={value === status} onClick={() => reset(value)}>
+              {label} <span>{number(data.stats[key])}</span>
+            </button>)}
         </div>
       </div>
       <div className="toolbar credential-filters">
         <label className="search-field flex-1">
           <Search size={16} />
-          <input
+          <input type="search"
             aria-label="搜索全部凭证"
-            placeholder="搜索全部账号的邮箱或文件名"
+            placeholder="邮箱或文件名"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
@@ -343,7 +323,29 @@ export default function Credentials() {
           <SlidersHorizontal size={17} />
           筛选{filterCount > 0 && <span>{filterCount}</span>}
         </button>
+        <button className="quiet-link mobile-select" disabled={loading || busy || !visible.length}
+          onClick={() => setSelected(allSelected ? new Set() : new Set(visible.map(item => item.filename)))}>
+          {allSelected ? "取消全选" : "全选本页"}
+        </button>
         {(filterCount > 0 || search) && <button className="quiet-link" onClick={() => reset()}>清除筛选</button>}
+        <div className="account-tools ml-auto flex gap-2">
+          <button
+            className="btn btn-secondary !text-xs !px-3 !py-2"
+            aria-label="导出凭证" title="导出凭证" onClick={() => download()}
+            disabled={busy}
+          >
+            <Download size={14} />
+            <span>导出</span>
+          </button>
+          <button
+            className="btn btn-secondary !text-xs !px-3 !py-2"
+            aria-label="刷新列表" title="刷新列表" onClick={refresh}
+            disabled={loading || busy}
+          >
+            <RefreshCw size={14} className={loading ? "animate-spin" : ""} />
+            <span>刷新</span>
+          </button>
+        </div>
         <div className={`filter-options ${filtersOpen ? "is-open" : ""}`}>
           <Choices
             label="状态"
@@ -483,11 +485,6 @@ export default function Credentials() {
                   </td>
                   <td>
                     <div className="flex items-center gap-3">
-                      <span className="credential-avatar">
-                        {(item.user_email || item.filename)
-                          .slice(0, 2)
-                          .toUpperCase()}
-                      </span>
                       <div className="min-w-0">
                         <div
                           className="credential-email"
@@ -502,9 +499,7 @@ export default function Credentials() {
                     </div>
                   </td>
                   <td>
-                    <span
-                      className={`badge ${["ultra", "ultra_lite"].includes(item.tier) ? "text-purple-300 border-purple-500/20 bg-purple-500/10" : "text-gray-400 border-dark-600"}`}
-                    >
+                    <span className="tier-name">
                       {item.tier === "ultra"
                         ? "Ultra"
                         : item.tier === "ultra_lite"
@@ -524,7 +519,7 @@ export default function Credentials() {
                   <td>
                     <div className="credential-state">
                       <span
-                        className={`inline-flex items-center gap-1.5 text-xs ${item.disabled ? "text-red-400" : abnormal ? "text-amber-400" : "text-emerald-400"}`}
+                        className={`inline-flex items-center gap-1.5 text-xs ${item.disabled ? "text-red-400" : abnormal ? "text-amber-400" : "tone-good"}`}
                       >
                         <span className="h-1.5 w-1.5 rounded-full bg-current" />
                         {item.disabled ? "已停用" : item.error_codes?.length ? "异常 " + item.error_codes.join("/") : cooling ? "部分冷却" : "正常"}
@@ -702,6 +697,7 @@ export default function Credentials() {
           </div>
         </div>
       </div>
+      </section>
       {dialog && (
         <Modal
           title={dialog.title}

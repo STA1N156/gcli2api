@@ -6,7 +6,6 @@ import api, { errorText } from "../api";
 const groups = [
   {
     title: "请求与响应",
-    note: "凭证切换、会话复用和响应行为。",
     fields: [
       [
         "antigravity_account_concurrency",
@@ -109,7 +108,6 @@ const groups = [
   },
   {
     title: "连接与代理",
-    note: "连接地址只在主动保存后改变。",
     fields: [
       ["proxy", "全局代理", "password", "留空使用直连，支持 HTTP 和 SOCKS5。"],
       ["oauth_proxy_url", "OAuth 地址", "url", "令牌获取与刷新端点。"],
@@ -135,7 +133,6 @@ const groups = [
   },
   {
     title: "保活设置",
-    note: "只在配置地址后启用保活请求。",
     fields: [
       ["keepalive_url", "保活地址", "url", "留空关闭保活。"],
       [
@@ -246,9 +243,9 @@ export default function Config() {
             </button>
           ))}
         </nav>
-        <div className="card config-fields">
+        <div className="config-fields">
           <h2 className="section-title">{term ? "匹配设置 · " + shown.length : groups[group].title}</h2>
-          {!term && <p className="config-note mt-2">{groups[group].note}</p>}
+          {!term && groups[group].note && <p className="config-note mt-2">{groups[group].note}</p>}
           {!shown.length && <div className="empty-state">没有匹配项</div>}
           {shown.map(
             ([key, label, type, note, min, max, step]) => (
@@ -330,9 +327,9 @@ export default function Config() {
           )}
         </div>
       </div>
-      <div className="config-save-bar">
+      {(!!changed.length || saving) && <div className="config-save-bar">
         <span className="text-xs text-gray-500">
-          {changed.length ? `${changed.length} 项未保存` : "没有未保存的更改"}
+          {changed.length} 项未保存
         </span>
         <button
           className="btn btn-secondary"
@@ -356,7 +353,7 @@ export default function Config() {
           )}
           保存配置
         </button>
-      </div>
+      </div>}
     </div>
   );
 }

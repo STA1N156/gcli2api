@@ -41,12 +41,12 @@ Docker 和 `WORKERS=N python web.py` 启动的同一服务实例共用队列。�
 
 ### 版本与账号导入
 
-出站标识固定为 `antigravity/hub/2.37.0 (aidev_client; os_type=windows; arch=amd64; cl=1033035865; datacollection_opt_in=false)`，
-不再查询 GitHub CLI 版本。
+AN 生成、模型、项目和额度请求使用 [Antigravity CLI 1.6.7](https://github.com/google-antigravity/antigravity-cli/releases/tag/1.6.7) 的 Windows 请求头（构建号 `1055525670`）。
+客户端未指定输出上限或思考等级时，优先使用当前进程已读取的模型目录。目录尚未加载时沿用模型系列默认上限和等级后缀。
+客户端的系统提示和工具列表保持原样，按需启用抗截断。
 
-Google 请求继续通过常驻 Go 传输进程和每账号独立连接池发送，使用 HTTP/1.1，
-TLS 握手对齐 2026-11-30 抓取的官方 Hub 2.36.0 Windows 请求；普通及流式请求保留 Content-Length，
-不额外添加 Accept、Connection，请求头按实际抓包顺序排列。
+AN 请求通过常驻 Go 传输进程和每账号独立连接池发送，使用 HTTP/1.1。
+普通及流式请求均保留 Content-Length，不额外添加 Accept、Connection。
 令牌交换、刷新和用户信息查询使用官方 Go 默认 UA `Go-http-client/1.1`。
 Docker 自动构建该进程；本地运行需安装 Go 1.27.4，执行 `python native/build.py`。
 Go 不在 PATH 时，可设置 `AGY_GO` 为 `go` 可执行文件的路径。首次请求也会按需构建。

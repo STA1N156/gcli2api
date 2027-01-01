@@ -4,7 +4,6 @@ import asyncio
 import json
 import re
 import time
-from ast import literal_eval
 from contextlib import aclosing
 from email.utils import parsedate_to_datetime
 from itertools import count
@@ -35,6 +34,7 @@ from src.converter.anti_truncation import (
     latest_user_text_parts,
 )
 from src.converter.antigravity_fix import ensure_user_ending
+from src.converter.tool_stream import ToolCallBuffer
 from src.httpx_client import GENERATION_TIMEOUT_SECONDS
 from src.vertex_proxy_pool import PoolUnavailable, vertex_proxy_pool
 from src.model_support import canonical_thinking_config, compatible_thinking_level
@@ -49,7 +49,7 @@ SAFETY_CATEGORIES = (
     "HARM_CATEGORY_DANGEROUS_CONTENT",
 )
 MODELS = (
-    "gemini-4-argon", "gemini-4-hydrogen", "gemini-4-neon",
+    "gemini-helium", "gemini-4-argon", "gemini-4-hydrogen", "gemini-4-neon",
     "gemini-3.1-pro-preview", "gemini-3.8-flash", "gemini-4-carbon",
     "gemini-3.7-flash", "gemini-3.5-flash",
 )
@@ -144,7 +144,7 @@ def _normalize_generation_config(payload: dict, request: dict, model: str, defau
     if type(top_k) is int:
         generation["topK"] = min(64, max(1, top_k))
         generation.pop("top_k", None)
-    supports_penalties = not model.startswith(("gemini-3.6-", "gemini-3.7-", "gemini-3.8-", "gemini-4-"))
+    supports_penalties = not model.startswith(("gemini-3.6-", "gemini-3.7-", "gemini-3.8-", "gemini-4-", "gemini-helium"))
     for name, alias in (("frequencyPenalty", "frequency_penalty"), ("presencePenalty", "presence_penalty")):
         if not supports_penalties:
             generation.pop(name, None)
@@ -214,143 +214,31 @@ def _payload(
     return request, injected, caller_streams_tools is True
 
 
-_ARGUMENT_PATH_SEGMENT = re.compile(
-    r"""\.([^.\[\]]+)|\[(?:([0-9]+)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'))\]"""
-)
-
-
-def _set_tool_argument(args: dict, path: str, value) -> None:
-    keys = []
-    end = 1
-    for match in _ARGUMENT_PATH_SEGMENT.finditer(path, 1):
-        if match.start() != end:
-            raise ValueError("Invalid Vertex tool argument path")
-        name, index, quoted = match.groups()
-        if name is not None:
-            keys.append(name)
-        elif index is not None:
-            keys.append(int(index))
-        else:
-            try:
-                keys.append(literal_eval(quoted))
-            except (ValueError, SyntaxError) as error:
-                raise ValueError("Invalid Vertex tool argument path") from error
-        end = match.end()
-    if not path.startswith("$") or end != len(path) or not keys:
-        raise ValueError("Invalid Vertex tool argument path")
-
-    node = args
-    for position, key in enumerate(keys):
-        if isinstance(node, list) and isinstance(key, int):
-            if key >= len(node):
-                node.extend([None] * (key + 1 - len(node)))
-        elif not isinstance(node, dict) or not isinstance(key, str):
-            raise ValueError("Conflicting Vertex tool argument paths")
-        if position == len(keys) - 1:
-            node[key] = value
-            return
-        if (node[key] if isinstance(node, list) else node.get(key)) is None:
-            node[key] = [] if isinstance(keys[position + 1], int) else {}
-        node = node[key]
-
-
-class _ClientToolCall:
-    """Collect one client-owned tool call until its JSON arguments are complete."""
-
-    def __init__(self):
-        self.part = {}
-        self.call = {}
-        self.values = {}
-
-    def add(self, part: dict, call: dict) -> dict | None:
-        self.part.update({key: value for key, value in part.items() if key != "functionCall"})
-        self.call.update({key: call[key] for key in ("name", "id", "args") if call.get(key)})
-        for fragment in call.get("partialArgs") or []:
-            path = fragment.get("jsonPath")
-            if not isinstance(path, str):
-                continue
-            if "stringValue" in fragment:
-                pieces = self.values.setdefault(path, [])
-                if not isinstance(pieces, list) or not isinstance(fragment["stringValue"], str):
-                    raise ValueError("Invalid Vertex tool argument fragment")
-                pieces.append(fragment["stringValue"])
-                continue
-            for field in ("numberValue", "boolValue", "nullValue"):
-                if field in fragment:
-                    self.values[path] = None if field == "nullValue" else fragment[field]
-                    break
-        if call.get("willContinue"):
-            return None
-        if not self.call.get("args"):
-            args = {}
-            for path, value in self.values.items():
-                _set_tool_argument(args, path, "".join(value) if isinstance(value, list) else value)
-            self.call["args"] = args
-        return {**self.part, "functionCall": self.call}
-
-
 class _ReplyParts:
     """Stream reply text and keep client-owned function calls intact."""
 
     def __init__(self, unwrap_reply: bool, preserve_tool_fragments: bool):
-        self.unwrap_reply = unwrap_reply
-        self.preserve_tool_fragments = preserve_tool_fragments
-        self.pending_replies = set()
-        self.pending_tools = {}
-        self.emitted = {}
+        self.calls = ToolCallBuffer(REPLY_TOOL_NAME if unwrap_reply else None, preserve_tool_fragments)
         self.finished_candidates = set()
 
     @property
     def pending(self) -> bool:
-        return bool(self.pending_replies or self.pending_tools)
+        return bool(self.calls.pending)
 
     def convert(self, data: dict) -> dict | None:
         candidates = []
         for position, candidate in enumerate(data.get("candidates") or []):
             index = candidate.get("index", position)
+            if candidate.get("finishReason") == "FINISH_REASON_UNSPECIFIED":
+                candidate.pop("finishReason")
             if candidate.get("finishReason"):
                 self.finished_candidates.add(index)
             content = candidate.get("content") or {}
             parts = []
             for part in content.get("parts") or []:
-                call = part.get("functionCall")
-                if not isinstance(call, dict):
-                    parts.append(part)
-                    continue
-                is_reply = self.unwrap_reply and (
-                    call.get("name") == REPLY_TOOL_NAME
-                    or (not call.get("name") and index in self.pending_replies)
-                )
-                if not is_reply:
-                    fragmented = "partialArgs" in call or call.get("willContinue") or index in self.pending_tools
-                    if self.preserve_tool_fragments or not fragmented:
-                        parts.append(part)
-                        continue
-                    tool = self.pending_tools.get(index)
-                    if tool is None:
-                        tool = self.pending_tools[index] = _ClientToolCall()
-                    completed = tool.add(part, call)
-                    if completed is not None:
-                        parts.append(completed)
-                        del self.pending_tools[index]
-                    continue
-
-                text = "".join(
-                    arg["stringValue"] for arg in call.get("partialArgs", [])
-                    if arg.get("jsonPath") == "$.content" and isinstance(arg.get("stringValue"), str)
-                )
-                count_emitted = self.emitted.get(index, 0)
-                complete = (call.get("args") or {}).get("content")
-                if not text and isinstance(complete, str):
-                    text = complete[count_emitted:]
-                if text:
-                    parts.append({"text": text})
-                    self.emitted[index] = count_emitted + len(text)
-                if call.get("willContinue"):
-                    self.pending_replies.add(index)
-                else:
-                    self.pending_replies.discard(index)
-                    self.emitted.pop(index, None)
+                converted = self.calls.feed(index, part)
+                if converted is not None:
+                    parts.append(converted)
             if parts or candidate.get("finishReason"):
                 candidates.append({**candidate, "content": {**content, "parts": parts}})
 
@@ -534,7 +422,7 @@ async def _request(body: dict, streaming: bool, native: bool = False, *, collect
                             emitted = True
                             yield buffered
                         initial_events.clear()
-                        unfinished = processor.pending_replies | processor.pending_tools.keys()
+                        unfinished = {key[0] for key in processor.calls.pending}
                         unfinished -= processor.finished_candidates
                         if unfinished:
                             final = {"candidates": [

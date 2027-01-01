@@ -2,6 +2,8 @@
 
 from typing import Any, Dict
 
+from src.converter.tool_stream import ToolCallBuffer
+
 
 REPLY_TOOL_NAME = "output_reply"
 REPLY_TOOL_INSTRUCTION = (
@@ -118,14 +120,10 @@ def latest_user_text_parts(request: Dict[str, Any], *, latest_user_only: bool = 
 
 
 class ReplyToolStream:
-    """Convert native Gemini reply-tool parts to text; keep real tools intact.
-
-    The API client supplies complete JSON SSE lines. Unlike RP-Hub's OpenAI
-    transport, Gemini functionCall.args is already a decoded object, so it does
-    not need a second incremental JSON-string parser.
-    """
+    """Collect reply-tool content and preserve client tools and streamed text."""
 
     def __init__(self):
+        self.calls = ToolCallBuffer(REPLY_TOOL_NAME)
         self.candidates = {}
         self.metadata = {}
         self.usage = {}
@@ -148,7 +146,7 @@ class ReplyToolStream:
         for position, candidate in enumerate(response.get("candidates") or []):
             index = candidate.get("index", position)
             state = self.candidates.setdefault(index, {
-                "tools": [], "reply": [], "reply_seen": False,
+                "tools": [], "reply": [],
                 "invalid_reply": False,
                 "candidate": {"index": index},
             })
@@ -163,20 +161,15 @@ class ReplyToolStream:
             for part in (candidate.get("content") or {}).get("parts") or []:
                 if not isinstance(part, dict):
                     continue
-                call = part.get("functionCall")
-                if call is not None and not isinstance(call, dict):
-                    continue
-                if call is not None and call.get("name") == REPLY_TOOL_NAME:
-                    args = call.get("args")
-                    if (state["reply_seen"] or not isinstance(args, dict)
-                            or set(args) != {"content"} or not isinstance(args["content"], str)):
-                        state["invalid_reply"] = True
-                    elif args["content"].strip():
-                        state["reply"].append({"text": args["content"]})
-                    state["reply_seen"] = True
-                elif call is not None:
-                    self.has_output = True
-                    state["tools"].append(part)
+                if isinstance(part.get("functionCall"), dict):
+                    converted = self.calls.feed(index, part)
+                    if not converted:
+                        continue
+                    if "text" in converted:
+                        state["reply"].append(converted["text"])
+                    else:
+                        self.has_output = True
+                        state["tools"].append(converted)
                 elif "text" in part and not isinstance(part["text"], str):
                     continue
                 elif "text" in part and not part.get("thought"):
@@ -198,11 +191,11 @@ class ReplyToolStream:
         """Finalize validated tool content without replaying streamed plain text."""
         candidates = []
         for state in self.candidates.values():
-            parts = state["reply"] if (
-                state["reply"] and not state["invalid_reply"] and not state["tools"]
-            ) else []
-            parts = [*parts, *state["tools"]]
-            self.has_output |= any(part.get("text", "").strip() for part in parts)
+            reply = "" if state["invalid_reply"] else "".join(state["reply"])
+            parts = state["tools"]
+            if reply.strip():
+                self.has_output = True
+                parts = [{"text": reply}, *parts]
             candidates.append({
                 **state["candidate"],
                 "content": {"role": "model", "parts": parts},
